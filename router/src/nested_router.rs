@@ -75,7 +75,8 @@ where
     // held to keep the Owner alive until the router is dropped
     #[allow(unused)]
     outer_owner: Owner,
-    navigated: Rc<Cell<bool>>,
+    // how many navigations have occurred
+    navigation: Rc<Cell<u64>>,
 }
 
 impl<Loc, Defs, FalFn, Fal> Render for NestedRoutesView<Loc, Defs, FalFn>
@@ -131,11 +132,11 @@ where
             }
         };
 
-        let navigated = Rc::new(Cell::new(false));
+        let navigation = Rc::new(Cell::new(0));
         Executor::spawn_local({
             let view = Rc::clone(&view);
             let loaders = mem::take(&mut loaders);
-            let navigated = Rc::clone(&navigated);
+            let navigation = Rc::clone(&navigation);
             // set once an outlet renders the view that its preload installed
             let rendered = outlets
                 .iter()
@@ -154,7 +155,7 @@ where
                     }));
                     // a navigation that started in the meantime has rendered
                     // the outlets it shows (or the fallback) itself
-                    if !navigated.get() {
+                    if navigation.get() == 0 {
                         matched_view.rebuild(&mut *view.borrow_mut());
                     }
                 })
@@ -167,7 +168,7 @@ where
             outlets,
             view,
             outer_owner,
-            navigated,
+            navigation,
         }
     }
 
@@ -190,7 +191,8 @@ where
         let new_match = self.routes.match_route(url_snapshot.path());
 
         *state.current_url.write_untracked() = url_snapshot;
-        state.navigated.set(true);
+        let navigation_id = state.navigation.get() + 1;
+        state.navigation.set(navigation_id);
 
         match new_match {
             None => {
@@ -204,6 +206,11 @@ where
                     outlet.abort_preload();
                 }
                 state.outlets.clear();
+                // the fallback is shown at once; an earlier navigation that is
+                // still loading will not clear it
+                if let Some(set_is_routing) = self.set_is_routing {
+                    set_is_routing.set(false);
+                }
                 if let Some(loc) = self.location {
                     loc.ready_to_complete();
                 }
@@ -261,8 +268,13 @@ where
                     }
                 });
 
+                let navigation = Rc::clone(&state.navigation);
                 Executor::spawn_local(async move {
                     join_all(full_loaders).await;
+                    // a later navigation owns is_routing and the location
+                    if navigation.get() != navigation_id {
+                        return;
+                    }
                     if let Some(set_is_routing) = self.set_is_routing {
                         set_is_routing.set(false);
                     }
@@ -528,7 +540,7 @@ where
             outlets,
             view,
             outer_owner,
-            navigated: Default::default(),
+            navigation: Default::default(),
         }
     }
 
@@ -588,7 +600,7 @@ where
             outlets,
             view,
             outer_owner,
-            navigated: Default::default(),
+            navigation: Default::default(),
         }
     }
 
