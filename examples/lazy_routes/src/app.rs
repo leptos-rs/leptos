@@ -28,6 +28,12 @@ pub fn App() -> impl IntoView {
     provide_context(count);
     let (is_routing, set_is_routing) = signal(false);
 
+    Effect::new(move |_| {
+        if let Some(body) = document().body() {
+            _ = body.set_attribute("data-hydrated", "");
+        }
+    });
+
     view! {
         <nav id="nav" style="width: 100%">
             <a href="/">"A"</a> " | "

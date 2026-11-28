@@ -1,6 +1,6 @@
 use super::{find, world::HOST};
 use anyhow::Result;
-use fantoccini::Client;
+use fantoccini::{Client, Locator};
 use std::result::Result::Ok;
 
 pub async fn goto_path(client: &Client, path: &str) -> Result<()> {
@@ -22,11 +22,22 @@ pub async fn click_button(client: &Client, id: &str) -> Result<()> {
     Ok(())
 }
 
+pub async fn wait_for_hydration(client: &Client) -> Result<()> {
+    client
+        .wait()
+        .for_element(Locator::Css("body[data-hydrated]"))
+        .await?;
+    Ok(())
+}
+
 /// Simulates a network failure for lazily loaded WASM chunks by shimming
 /// `window.fetch` to reject requests for `.wasm` files while blocking is
-/// enabled. The main bundle is unaffected: it has already been loaded by the
-/// time this runs, and everything that isn't a `.wasm` request passes through.
-pub async fn set_wasm_chunks_blocked(client: &Client, blocked: bool) -> Result<()> {
+/// enabled. Waits for hydration to ensure the main bundle has loaded.
+pub async fn set_wasm_chunks_blocked(
+    client: &Client,
+    blocked: bool,
+) -> Result<()> {
+    wait_for_hydration(client).await?;
     client
         .execute(
             r#"
