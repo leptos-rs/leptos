@@ -214,11 +214,9 @@ impl LocationProvider for BrowserUrl {
     fn complete_navigation(&self, loc: &LocationChange) {
         let history = window().history().unwrap();
 
-        let current_path = self
-            .path_stack
-            .read_value()
-            .last()
-            .map(|url| url.to_full_path());
+        // `path_stack` does not follow forward navigations, so it cannot say
+        // which entry the browser shows
+        let current_path = Self::current().ok().map(|url| url.to_full_path());
         let add_to_stack = current_path.as_ref() != Some(&loc.value);
 
         if loc.replace {
