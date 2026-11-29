@@ -63,3 +63,9 @@ async fn request_with_an_invalid_host_header_is_routed_by_its_path() {
     assert_eq!(status, 200);
     assert!(body.contains("about"), "unexpected body: {body}");
 }
+
+#[tokio::test]
+async fn redirect_in_the_routes_fallback_sets_the_location_header() {
+    let (status, location, _) = render("localhost", "/missing").await;
+    assert_eq!((status, location.as_deref()), (302, Some("/")));
+}

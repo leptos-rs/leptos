@@ -6,7 +6,7 @@ use crate::{
     ChooseView, MatchNestedRoutes, NestedRoute, PossibleRouteMatch, RouteDefs,
     SsrMode,
     flat_router::FlatRoutesView,
-    hooks::{use_matched, use_navigate},
+    hooks::{Matched, use_navigate},
     location::{
         BrowserUrl, Location, LocationChange, LocationProvider, State, Url,
     },
@@ -607,8 +607,11 @@ pub fn Redirect<P>(
 
     // redirect on the server
     if let Some(redirect_fn) = use_context::<ServerRedirectFunction>() {
+        // there is no matched route in a fallback or outside the routes
+        let matched =
+            use_context::<Matched>().map(|matched| matched.0.get_untracked());
         (redirect_fn.f)(
-            &resolve_path("", &path, Some(&use_matched().get_untracked())),
+            &resolve_path("", &path, matched.as_deref()),
             permanent,
         );
     }
@@ -734,5 +737,29 @@ pub fn RoutingProgress(
         <Show when=is_showing>
             <progress min="0" max="100" value=move || progress.get()></progress>
         </Show>
+    }
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[test]
+    fn relative_redirect_resolves_from_the_matched_route() {
+        let redirects = Arc::new(Mutex::new(Vec::new()));
+        Owner::new().with(|| {
+            provide_server_redirect({
+                let redirects = Arc::clone(&redirects);
+                move |path, _| {
+                    redirects.lock().unwrap().push(path.to_string());
+                }
+            });
+            provide_context(Matched(ArcMemo::new(|_| String::from("/app"))));
+
+            view! { <Redirect path="login"/> };
+            view! { <Redirect path="/login"/> };
+        });
+        assert_eq!(*redirects.lock().unwrap(), ["/app/login", "/login"]);
     }
 }
