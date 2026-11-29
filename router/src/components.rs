@@ -74,7 +74,14 @@ where
     #[cfg(feature = "ssr")]
     let (location_provider, current_url, redirect_hook) = {
         let req = use_context::<RequestUrl>().expect("no RequestUrl provided");
-        let parsed = req.parse().expect("could not parse RequestUrl");
+        let parsed = req.parse().unwrap_or_else(|e| {
+            leptos::logging::error!(
+                "could not parse RequestUrl {:?}: {e}; routing by its path \
+                 and query",
+                req.as_ref()
+            );
+            req.parse_path_and_query()
+        });
         let current_url = ArcRwSignal::new(parsed);
 
         (None, current_url, Box::new(move |_: &str| {}))
