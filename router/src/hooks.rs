@@ -106,6 +106,11 @@ where
     let mut key: Oco<'static, str> = key.into();
     let query_map = use_query_map();
     let navigate = use_navigate();
+    // the URL below is built from `location.pathname`, which has the base
+    let nav_options = NavigateOptions {
+        resolve: false,
+        ..nav_options
+    };
     let location = use_location();
     let RouterContext {
         query_mutations, ..

@@ -1,6 +1,6 @@
 use crate::{
     NavigateOptions,
-    components::ToHref,
+    components::{RouterContext, ToHref},
     hooks::{has_router, use_navigate, use_resolved_path},
     location::{BrowserUrl, LocationProvider},
 };
@@ -101,15 +101,20 @@ where
     ) -> impl IntoView {
         let action_version = version;
         let navigate = has_router.then(use_navigate);
+        let router_base =
+            use_context::<RouterContext>().and_then(|router| router.base);
         let on_submit = {
             move |ev: web_sys::SubmitEvent| {
                 let navigate = navigate.clone();
                 if ev.default_prevented() {
                     return;
                 }
+                // the URL of a redirected response is where the browser itself
+                // goes, so the router must not add its base to it
                 let navigate_options = NavigateOptions {
                     scroll: !noscroll,
                     replace,
+                    resolve: false,
                     ..Default::default()
                 };
 
@@ -289,9 +294,16 @@ where
                     let params =
                         params.to_string().as_string().unwrap_or_default();
                     if let Some(navigate) = navigate {
+                        // the rendered `action` of the form already has the
+                        // base, an action that the application wrote without
+                        // it still gets the base from `navigate`
+                        let base = router_base.as_deref().unwrap_or_default();
                         navigate(
                             &format!("{action}?{params}"),
-                            navigate_options,
+                            NavigateOptions {
+                                resolve: !is_under_base(base, &action),
+                                ..navigate_options
+                            },
                         );
                     } else {
                         _ = window()
@@ -348,6 +360,25 @@ fn current_window_origin() -> String {
         if port.is_empty() { "" } else { ":" },
         port
     )
+}
+
+/// Whether `action` is an absolute path that already lies under the router
+/// `base`. Whole segments are compared, as in `RouteDefs::match_route`; a
+/// query or fragment may follow the base.
+fn is_under_base(base: &str, action: &str) -> bool {
+    if !action.starts_with('/') {
+        return false;
+    }
+    let base = base.trim_matches('/');
+    if base.is_empty() {
+        return true;
+    }
+    action
+        .trim_start_matches('/')
+        .strip_prefix(base)
+        .is_some_and(|rest| {
+            rest.is_empty() || rest.starts_with(['/', '?', '#'])
+        })
 }
 
 fn is_same_origin(action: &str) -> bool {
@@ -642,5 +673,48 @@ mod wasm_tests {
         assert!(is_same_origin(&format!("{origin}/x")));
         assert!(!is_same_origin("http://example.com/x"));
         assert!(!is_same_origin(&format!("https://{hostname}:1/x")));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_under_base;
+
+    #[test]
+    fn absolute_paths_under_the_base_are_recognized() {
+        for action in ["/app", "/app/", "/app/page", "/app?q=1", "/app#x"] {
+            assert!(is_under_base("/app", action), "{action}");
+        }
+    }
+
+    #[test]
+    fn other_values_are_not_under_the_base() {
+        for action in ["/application", "/search", "other", ""] {
+            assert!(!is_under_base("/app", action), "{action}");
+        }
+    }
+
+    #[test]
+    fn slashes_around_the_base_do_not_matter() {
+        for base in ["app", "/app/", "app/", "/app"] {
+            assert!(is_under_base(base, "/app/page"), "{base}");
+            assert!(!is_under_base(base, "/application"), "{base}");
+        }
+    }
+
+    #[test]
+    fn base_with_several_segments_is_compared_as_a_whole() {
+        assert!(is_under_base("/a/b", "/a/b"));
+        assert!(is_under_base("/a/b", "/a/b/c"));
+        assert!(!is_under_base("/a/b", "/a/bc"));
+        assert!(!is_under_base("/a/b", "/a"));
+    }
+
+    #[test]
+    fn every_absolute_path_is_under_an_empty_base() {
+        for base in ["", "/"] {
+            assert!(is_under_base(base, "/search"), "{base:?}");
+            assert!(!is_under_base(base, "other"), "{base:?}");
+        }
     }
 }
