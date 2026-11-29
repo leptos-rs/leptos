@@ -1,6 +1,7 @@
 use leptos::{prelude::*, web_sys::HtmlButtonElement};
 use leptos_router::{
     components::{Form, Route},
+    hooks::use_navigate,
     path, MatchNestedRoutes,
 };
 
@@ -14,6 +15,8 @@ pub fn Routes5031() -> impl MatchNestedRoutes + Clone {
 #[component]
 fn Page5031() -> impl IntoView {
     let posts = RwSignal::new(0);
+    let navigate = use_navigate();
+    let (result, set_result) = signal("not clicked");
 
     view! {
         <Form method="POST" action="/5031" version=posts>
@@ -26,5 +29,13 @@ fn Page5031() -> impl IntoView {
             }>"request submit"</button>
         </Form>
         <p id="posts">{move || posts.get()}</p>
+        <button id="javascript_url" on:click=move |_| {
+            set_result.set("clicked");
+            navigate(
+                "javascript:void(document.getElementById('result').textContent='script ran')",
+                Default::default(),
+            );
+        }>"navigate"</button>
+        <p id="result">{move || result.get()}</p>
     }
 }
