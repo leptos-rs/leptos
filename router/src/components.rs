@@ -132,6 +132,12 @@ pub(crate) struct RouterContext {
 
 impl RouterContext {
     pub fn navigate(&self, path: &str, options: NavigateOptions) {
+        // there is no location provider during server rendering, and
+        // everything below needs the browser
+        if self.location_provider.is_none() {
+            return;
+        }
+
         let current = self.current_url.read_untracked();
         let resolved_to = if options.resolve {
             resolve_path(
