@@ -23,3 +23,12 @@ Feature: Check that PR 5036 does not regress
 		And I wait 200ms
 		Then I see the path is /5036/base/page
 		And I see count has the text 1
+
+	Scenario: query_signal still navigates when its effect runs twice in a frame
+		Given I see the app
+		And I can access regression test 5036
+		When I select the link query
+		And I wait 200ms
+		And I click the button twice
+		And I wait 200ms
+		Then I see page_in_url has the text 2

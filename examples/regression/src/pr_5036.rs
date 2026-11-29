@@ -14,6 +14,7 @@ pub fn Routes5036() -> impl MatchNestedRoutes + Clone {
             <Route path=path!("") view=|| ()/>
             <Route path=path!("list") view=|| "list"/>
             <Route path=path!("detail") view=|| "detail"/>
+            <Route path=path!("query") view=QuerySignal5036/>
             <Route path=path!("base/*any") view=BaseRouter5036/>
         </ParentRoute>
     }
@@ -25,7 +26,24 @@ fn Links5036() -> impl IntoView {
     view! {
         <a href="/5036/list">"list"</a>
         <a href="/5036/detail">"detail"</a>
+        <a href="/5036/query">"query"</a>
         <Outlet/>
+    }
+}
+
+#[component]
+fn QuerySignal5036() -> impl IntoView {
+    let (page_in_url, set_page_in_url) = query_signal::<i32>("page");
+    let (page, set_page) = signal(0);
+    Effect::new(move |_| set_page_in_url.set(Some(page.get())));
+
+    view! {
+        <button id="twice" on:click=move |_| {
+            set_page.set(1);
+            // the effect runs for both values before the next frame
+            queue_microtask(move || set_page.set(2));
+        }>"twice"</button>
+        <p id="page_in_url">{move || page_in_url.get()}</p>
     }
 }
 
