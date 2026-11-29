@@ -104,6 +104,7 @@ fn HomePage() -> impl IntoView {
                 <li><a href="/4991/x%2541/tags/a%252Bb">"4991"</a></li>
                 <li><a href="/4992">"4992"</a></li>
                 <li><a href="/5000">"5000"</a></li>
+                <li><a href="/5030/fallback">"5030"</a></li>
                 <li><a href="/5031">"5031"</a></li>
             </ul>
         </nav>

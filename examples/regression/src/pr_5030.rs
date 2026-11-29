@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 use leptos_router::{
-    components::{Outlet, ParentRoute, Route},
+    components::{Outlet, ParentRoute, Redirect, Route, Routes},
     hooks::use_navigate,
     path, MatchNestedRoutes,
 };
@@ -13,6 +13,7 @@ pub fn Routes5030() -> impl MatchNestedRoutes + Clone {
         <ParentRoute path=path!("5030") view=Outlet>
             <Route path=path!("redirected") view=|| "redirected"/>
             <Route path=path!("navigate") view=Navigate5030/>
+            <Route path=path!("fallback") view=Fallback5030/>
         </ParentRoute>
     }
     .into_inner()
@@ -22,4 +23,14 @@ pub fn Routes5030() -> impl MatchNestedRoutes + Clone {
 #[component]
 fn Navigate5030() -> impl IntoView {
     use_navigate()("/5030/redirected", Default::default());
+}
+
+// none of its routes matches, so this <Routes> builds its fallback
+#[component]
+fn Fallback5030() -> impl IntoView {
+    view! {
+        <Routes fallback=|| view! { <Redirect path="/5030/redirected"/> }>
+            <Route path=path!("/5030/fallback/unused") view=|| ()/>
+        </Routes>
+    }
 }

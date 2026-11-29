@@ -204,7 +204,9 @@ where
             set_is_routing,
             transition,
         } = self;
-        let url_snapshot = current_url.read_untracked();
+        // an owned copy, because the fallback may navigate, which writes the
+        // URL signal
+        let url_snapshot = current_url.get_untracked();
 
         // if the path is the same, we do not need to re-route
         // we can just update the search query and go about our day
