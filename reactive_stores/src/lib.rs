@@ -259,7 +259,7 @@ use std::{
     hash::Hash,
     ops::DerefMut,
     panic::Location,
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, RwLock},
 };
 
 mod arc_field;
@@ -437,6 +437,8 @@ pub struct KeyMap(
     Map<StorePath, Box<dyn Any + Send + Sync>>,
     /// Map index -> key
     Map<(StorePath, usize), StorePathSegment>,
+    // Present only on the handle passed through a single patch.
+    Option<Arc<Mutex<Vec<StorePath>>>>,
 );
 
 impl KeyMap {
@@ -506,17 +508,20 @@ impl KeyMap {
 
         let mut guard = self.0.write().or_poisoned();
         let entry = guard.entry(path.clone()).or_insert_with(|| {
-            Box::new(FieldKeys::new(initial.take().unwrap_or_default()))
+            let keys = FieldKeys::new(initial.take().unwrap_or_default());
+            let mut reverse = self.1.write().or_poisoned();
+            for &(segment, index) in keys.keys.values() {
+                reverse.insert((path.clone(), index), segment);
+            }
+            Box::new(keys)
         });
 
         let entry = entry.downcast_mut::<FieldKeys<K>>()?;
         let (result, new_keys) = fun(entry);
         if !new_keys.is_empty() {
+            let mut reverse = self.1.write().or_poisoned();
             for (idx, segment) in new_keys {
-                self.1
-                    .write()
-                    .or_poisoned()
-                    .insert((path.clone(), idx), segment);
+                reverse.insert((path.clone(), idx), segment);
             }
         }
         Some(result)
@@ -545,15 +550,79 @@ impl KeyMap {
         Some(fun(keys))
     }
 
-    fn contains_key(&self, key: &StorePath) -> bool {
-        self.0.read().or_poisoned().contains_key(key)
+    fn for_patch(&self) -> Self {
+        Self(
+            self.0.clone(),
+            self.1.clone(),
+            Some(Arc::new(Mutex::new(Vec::new()))),
+        )
     }
 
-    fn get_key_for_index(
+    fn record_structure_change(&self, path: StorePath) -> bool {
+        let Some(changes) = &self.2 else {
+            return false;
+        };
+        changes.lock().or_poisoned().push(path);
+        true
+    }
+
+    fn take_structure_changes(&self) -> Vec<StorePath> {
+        self.2
+            .as_ref()
+            .map(|changes| std::mem::take(&mut *changes.lock().or_poisoned()))
+            .unwrap_or_default()
+    }
+
+    fn refresh_existing_keys<K>(
         &self,
-        key: &(StorePath, usize),
-    ) -> Option<StorePathSegment> {
-        self.1.read().or_poisoned().get(key).copied()
+        path: &StorePath,
+        latest: impl FnOnce() -> Vec<K>,
+    ) where
+        K: Debug + Hash + PartialEq + Eq + Send + Sync + 'static,
+    {
+        if !self.0.read().or_poisoned().contains_key(path) {
+            return;
+        }
+        let latest = latest();
+        let mut fields = self.0.write().or_poisoned();
+        let Some(keys) = fields
+            .get_mut(path)
+            .and_then(|keys| keys.downcast_mut::<FieldKeys<K>>())
+        else {
+            return;
+        };
+
+        let indices = keys.update(latest);
+        let mut reverse = self.1.write().or_poisoned();
+        for (index, segment) in indices {
+            reverse.insert((path.clone(), index), segment);
+        }
+    }
+
+    #[track_caller]
+    fn resolve_path(&self, unkeyed: &StorePath) -> StorePath {
+        let caller = Location::caller();
+        let mut path = StorePath::with_capacity(unkeyed.len());
+        for segment in unkeyed {
+            let segment = if self.0.read().or_poisoned().contains_key(&path) {
+                self.1
+                    .read()
+                    .or_poisoned()
+                    .get(&(path.clone(), segment.0))
+                    .copied()
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "could not find key for index {:?} at {}",
+                            (path.clone(), segment.0),
+                            caller
+                        )
+                    })
+            } else {
+                *segment
+            };
+            path.push(segment);
+        }
+        path
     }
 }
 

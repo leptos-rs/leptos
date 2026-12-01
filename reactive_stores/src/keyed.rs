@@ -285,26 +285,6 @@ where
             .map(|r| r.deref().into_iter().map(|n| (self.key_fn)(n)).collect())
             .unwrap_or_default()
     }
-
-    pub(crate) fn path_at_key(
-        &self,
-        base_path: &StorePath,
-        key: &K,
-    ) -> Option<StorePath> {
-        let keys = self.keys();
-        let keys = keys.as_ref()?;
-        let segment = keys
-            .with_field_keys(
-                base_path.clone(),
-                |keys| (keys.get(key), vec![]),
-                || self.latest_keys(),
-            )
-            .flatten()
-            .map(|(_, idx)| idx)?;
-        let mut path = base_path.clone();
-        path.push(segment);
-        Some(path)
-    }
 }
 
 impl<Inner, Prev, K, T> KeyedSubfield<Inner, Prev, K, T>

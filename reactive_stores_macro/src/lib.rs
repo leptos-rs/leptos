@@ -751,34 +751,14 @@ impl PatchModel {
                         }
                     } else if let Some(closure) = keyed {
                         quote! {
-                            let structure_changed = #library_path::PatchFieldKeyed::patch_field_keyed(
+                            #library_path::patch_keyed_field(
                                 &mut self.#locator,
                                 new.#locator,
+                                &new_path,
                                 notify,
                                 keys,
                                 #closure,
-                                |key| {
-                                    // the keys live under the field's
-                                    // own path; read them only if
-                                    // something iterated the field by
-                                    // key, as an empty set created here
-                                    // would be taken as complete later
-                                    let keys = keys.as_ref()?;
-                                    let segment = keys
-                                        .with_existing_field_keys(
-                                            &new_path,
-                                            |keys| keys.get(key),
-                                        )
-                                        .flatten()
-                                        .map(|(_, idx)| idx)?;
-                                    let mut path = new_path.clone();
-                                    path.push(segment);
-                                    Some(path)
-                                }
                             );
-                            if structure_changed {
-                                notify(&new_path);
-                            }
                             new_path.replace_last(#idx + 1);
                         }
                     } else {

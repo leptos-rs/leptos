@@ -6,13 +6,17 @@
 //! values, and the lookup left an empty key set behind for later reads.
 
 use reactive_graph::{
+    computed::ArcMemo,
     effect::Effect,
     owner::Owner,
     traits::{Get, GetUntracked},
 };
-use reactive_stores::{Patch, Store};
+use reactive_stores::{ArcStore, Patch, Store};
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -103,4 +107,55 @@ async fn patch_runs_only_the_readers_of_the_row_that_changed() {
     tick().await;
     tick().await;
     assert_eq!(*seen.lock().unwrap(), ["old", "same", "new"]);
+}
+
+#[derive(Store, Patch)]
+struct Ids {
+    #[store(key: u32 = |id| *id)]
+    rows: Vec<u32>,
+}
+
+#[test]
+fn parent_patch_removing_a_row_does_not_rerun_another_rows_reader() {
+    let store = ArcStore::new(Ids { rows: vec![1, 2] });
+    let row2 = store.clone().rows().at_key(2);
+    let runs = Arc::new(AtomicUsize::new(0));
+    let reader = ArcMemo::new({
+        let runs = runs.clone();
+        move |_| {
+            runs.fetch_add(1, Ordering::SeqCst);
+            row2.try_get()
+        }
+    });
+    assert_eq!(reader.get(), Some(2));
+
+    store.patch(Ids { rows: vec![2] });
+
+    assert_eq!(reader.get(), Some(2));
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+#[derive(Store, Patch)]
+struct Pages {
+    #[store(key: String = |page| page.title.clone())]
+    pages: Vec<Page>,
+}
+
+#[test]
+fn parent_patch_moving_a_keyed_row_keeps_its_inner_rows_reachable() {
+    let owner = Owner::new();
+    owner.set();
+    let mut kept = page("removed");
+    kept.title = "kept".into();
+    let store = Store::new(Pages {
+        pages: vec![page("discarded"), kept.clone()],
+    });
+    let survivor = store.pages().at_key("kept".into()).rows().at_key(2).text();
+    assert_eq!(survivor.get_untracked(), "same");
+
+    // "kept" moves from index 1 to 0 and loses its row 1
+    kept.rows.remove(0);
+    store.patch(Pages { pages: vec![kept] });
+
+    assert_eq!(survivor.get_untracked(), "same");
 }
