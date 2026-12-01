@@ -43,7 +43,7 @@ pub(crate) mod traits {
         note = "ensure that `.app()`, `.shell()`, and `.state()` are provided \
                 with the required values"
     )]
-    pub trait RouterConfiguration<S>: crate::private::Sealed
+    pub trait RouterConfiguration<S>: crate::private::Sealed<S>
     where
         S: Clone + Send + Sync + 'static,
         LeptosOptions: FromRef<S>,
