@@ -43,8 +43,8 @@ where
         if let Some(mut writer) = self.writer() {
             // don't track the writer for the whole store
             writer.untrack();
-            let mut notify = |path: &StorePath| {
-                self.triggers_for_path_unkeyed(path.to_owned()).notify();
+            let mut notify = |path: &StorePath, kind: PatchNotification| {
+                notify_path(self, path, kind);
             };
             writer.patch_field(new, &path, &mut notify, keys.as_ref());
         }
@@ -74,8 +74,8 @@ where
         let structure_changed = if let Some(mut writer) = self.writer() {
             // don't track the writer for the whole store
             writer.untrack();
-            let mut notify = |path: &StorePath| {
-                self.triggers_for_path_unkeyed(path.to_owned()).notify();
+            let mut notify = |path: &StorePath, kind: PatchNotification| {
+                notify_path(self, path, kind);
             };
             writer.patch_field_keyed(
                 new,
@@ -89,21 +89,53 @@ where
         };
 
         if structure_changed {
-            // Only notify `children` (not `this`) at the collection path, so that
-            // individual keyed items — which track `this` on all ancestor paths —
-            // are not spuriously notified when only the collection order has changed.
-            let trigger = self.get_trigger_unkeyed(path.clone());
-            trigger.children.notify();
-
-            let mut ancestor_path = path;
-            while !ancestor_path.is_empty() {
-                ancestor_path.pop();
-                let inner = self.get_trigger_unkeyed(ancestor_path.clone());
-                inner.children.notify();
-            }
+            notify_path(self, &path, PatchNotification::Structure);
         }
 
         self.update_keys();
+    }
+}
+
+/// What part of a field changed while being patched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PatchNotification {
+    /// The value of this field changed.
+    Value,
+    /// This field is a keyed collection, and only its structure changed
+    /// (i.e., items were added, removed, or reordered).
+    ///
+    /// This does not notify the items in the cntainer.
+    Structure,
+}
+
+/// The callback used to report which fields changed during a patch.
+pub type PatchNotify<'a> = dyn FnMut(&StorePath, PatchNotification) + 'a;
+
+fn notify_path<S>(field: &S, path: &StorePath, kind: PatchNotification)
+where
+    S: StoreField,
+{
+    match kind {
+        PatchNotification::Value => {
+            field.triggers_for_path_unkeyed(path.to_owned()).notify();
+        }
+        PatchNotification::Structure => {
+            // Only notify `children` (not `this`) at the collection path, so that
+            // individual keyed items — which track `this` on all ancestor paths —
+            // are not spuriously notified when only the collection order has changed.
+            let mut ancestor_path = path.to_owned();
+            let mut triggers = Vec::with_capacity(path.len() + 1);
+            triggers.push(field.get_trigger_unkeyed(path.to_owned()).children);
+            while !ancestor_path.is_empty() {
+                ancestor_path.pop();
+                triggers.push(
+                    field.get_trigger_unkeyed(ancestor_path.clone()).children,
+                );
+            }
+            for trigger in triggers.iter().rev() {
+                trigger.notify();
+            }
+        }
     }
 }
 
@@ -121,13 +153,13 @@ pub trait PatchField {
         &mut self,
         new: Self,
         path: &StorePath,
-        notify: &mut dyn FnMut(&StorePath),
+        notify: &mut PatchNotify<'_>,
         keys: Option<&KeyMap>,
     );
 }
 
 /// Allows patching a collection in a store field with a new value, after doing a keyed diff.
-///     
+///
 /// This takes a `key_fn` that is applied to each entry in the collection and returns a
 /// unique key. Items in the old collection and new collection with the same key are treated
 /// as the same value, and the items are patched using [`PatchField`].
@@ -156,7 +188,7 @@ where
     fn patch_field_keyed(
         &mut self,
         new: Self,
-        notify: &mut dyn FnMut(&StorePath),
+        notify: &mut PatchNotify<'_>,
         keys: Option<&KeyMap>,
         key_fn: impl Fn(<&Self as IntoIterator>::Item) -> K,
         path_at_key: impl Fn(&K) -> Option<StorePath>,
@@ -172,12 +204,12 @@ macro_rules! patch_primitives {
                 &mut self,
                 new: Self,
                 path: &StorePath,
-                notify: &mut dyn FnMut(&StorePath),
+                notify: &mut PatchNotify<'_>,
                 _keys: Option<&KeyMap>
             ) {
                 if new != *self {
                     *self = new;
-                    notify(path);
+                    notify(path, PatchNotification::Value);
                 }
             }
         })*
@@ -191,7 +223,7 @@ macro_rules! patch_floats {
                 &mut self,
                 new: Self,
                 path: &StorePath,
-                notify: &mut dyn FnMut(&StorePath),
+                notify: &mut PatchNotify<'_>,
                 _keys: Option<&KeyMap>
             ) {
                 // `!=` is wrong for floats: `NaN != NaN` is `true` (spurious
@@ -200,7 +232,7 @@ macro_rules! patch_floats {
                 // gives a strict total order with the intended semantics.
                 if new.total_cmp(self) != core::cmp::Ordering::Equal {
                     *self = new;
-                    notify(path);
+                    notify(path, PatchNotification::Value);
                 }
             }
         })*
@@ -257,18 +289,18 @@ where
         &mut self,
         new: Self,
         path: &StorePath,
-        notify: &mut dyn FnMut(&StorePath),
+        notify: &mut PatchNotify<'_>,
         keys: Option<&KeyMap>,
     ) {
         match (self, new) {
             (None, None) => {}
             (old @ Some(_), None) => {
                 old.take();
-                notify(path);
+                notify(path, PatchNotification::Value);
             }
             (old @ None, new @ Some(_)) => {
                 *old = new;
-                notify(path);
+                notify(path, PatchNotification::Value);
             }
             (Some(old), Some(new)) => {
                 let mut new_path = path.to_owned();
@@ -287,7 +319,7 @@ where
         &mut self,
         new: Self,
         path: &StorePath,
-        notify: &mut dyn FnMut(&StorePath),
+        notify: &mut PatchNotify<'_>,
         keys: Option<&KeyMap>,
     ) {
         if self.is_empty() && new.is_empty() {
@@ -296,10 +328,10 @@ where
 
         if new.is_empty() {
             self.clear();
-            notify(path);
+            notify(path, PatchNotification::Value);
         } else if self.is_empty() {
             self.extend(new);
-            notify(path);
+            notify(path, PatchNotification::Value);
         } else {
             let mut adds = vec![];
             let mut removes_at_end = 0;
@@ -327,7 +359,7 @@ where
             self.append(&mut adds);
 
             if length_changed {
-                notify(path);
+                notify(path, PatchNotification::Value);
             }
         }
     }
@@ -340,7 +372,7 @@ where
     fn patch_field_keyed(
         &mut self,
         mut new: Self,
-        notify: &mut dyn FnMut(&StorePath),
+        notify: &mut PatchNotify<'_>,
         keys: Option<&KeyMap>,
         key_fn: impl Fn(<&Self as IntoIterator>::Item) -> K,
         path_at_key: impl Fn(&K) -> Option<StorePath>,
@@ -438,7 +470,7 @@ where
     fn patch_field_keyed(
         &mut self,
         mut new: Self,
-        notify: &mut dyn FnMut(&StorePath),
+        notify: &mut PatchNotify<'_>,
         keys: Option<&KeyMap>,
         key_fn: impl Fn(<&Self as IntoIterator>::Item) -> K,
         path_at_key: impl Fn(&K) -> Option<StorePath>,
@@ -525,7 +557,7 @@ where
     fn patch_field_keyed(
         &mut self,
         new: Self,
-        notify: &mut dyn FnMut(&StorePath),
+        notify: &mut PatchNotify<'_>,
         keys: Option<&KeyMap>,
         key_fn: impl Fn(<&Self as IntoIterator>::Item) -> K,
         path_at_key: impl Fn(&K) -> Option<StorePath>,
@@ -619,7 +651,7 @@ macro_rules! patch_tuple {
                 &mut self,
                 new: Self,
                 path: &StorePath,
-                notify: &mut dyn FnMut(&StorePath),
+                notify: &mut PatchNotify<'_>,
                 keys: Option<&KeyMap>
             ) {
                 let mut idx = 0;
@@ -646,7 +678,7 @@ impl PatchField for () {
         &mut self,
         _new: Self,
         _path: &StorePath,
-        _notify: &mut dyn FnMut(&StorePath),
+        _notify: &mut PatchNotify<'_>,
         _keys: Option<&KeyMap>,
     ) {
     }
@@ -700,7 +732,7 @@ mod tests {
     fn notify_count<T: PatchField>(mut value: T, new: T) -> usize {
         let path = StorePath::default();
         let mut count = 0usize;
-        value.patch_field(new, &path, &mut |_| count += 1, None);
+        value.patch_field(new, &path, &mut |_, _| count += 1, None);
         count
     }
 
