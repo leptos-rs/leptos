@@ -112,6 +112,7 @@ impl PartialEq for Owner {
 
 thread_local! {
     static OWNER: RefCell<Option<WeakOwner>> = Default::default();
+    static PREVIOUS_RUN: RefCell<Option<Owner>> = const { RefCell::new(None) };
 }
 
 impl Owner {
@@ -280,23 +281,65 @@ impl Owner {
         self.with(fun)
     }
 
+    /// Runs the given function with this `Owner`, then replaces all values currently owned
+    /// by it.
+    ///
+    /// Like [`Owner::with_cleanup`], this first runs the cleanup functions registered with
+    /// [`Owner::on_cleanup`]. Unlike it, the arena-allocated values and children created by the
+    /// earlier run are only cleaned up after `fun` returns.
+    pub(crate) fn with_deferred_cleanup<T>(
+        &self,
+        fun: impl FnOnce() -> T,
+    ) -> T {
+        let previous = self.take_previous_run();
+        PreviousRun::install(previous, || self.with(fun))
+    }
+
+    fn take_previous_run(&self) -> Option<Owner> {
+        let (cleanups, nodes, children) = {
+            let mut lock = self.inner.write().or_poisoned();
+            (
+                mem::take(&mut lock.cleanups),
+                mem::take(&mut lock.nodes),
+                mem::take(&mut lock.children),
+            )
+        };
+        if !cleanups.is_empty() {
+            #[cfg(feature = "sandboxed-arenas")]
+            let arena = self.inner.read().or_poisoned().arena.clone();
+            #[cfg(feature = "sandboxed-arenas")]
+            let _restore = RestoreArena::try_install(&arena);
+            for cleanup in cleanups {
+                cleanup();
+            }
+        }
+        if nodes.is_empty() && children.is_empty() {
+            return None;
+        }
+
+        let inner = self.inner.read().or_poisoned();
+        Some(Owner {
+            inner: Arc::new(RwLock::new(OwnerInner {
+                parent: Some(Arc::downgrade(&self.inner)),
+                nodes,
+                contexts: Default::default(),
+                cleanups: Default::default(),
+                children,
+                #[cfg(feature = "sandboxed-arenas")]
+                arena: inner.arena.clone(),
+                paused: inner.paused,
+            })),
+            #[cfg(feature = "hydration")]
+            shared_context: self.shared_context.clone(),
+        })
+    }
+
     /// Cleans up this owner in the following order:
     /// 1) Runs `cleanup` on all children,
     /// 2) Runs all cleanup functions registered with [`Owner::on_cleanup`],
     /// 3) Drops the values of any arena-allocated [`ArenaItem`]s.
     pub fn cleanup(&self) {
         self.inner.cleanup();
-    }
-
-    /// Runs the cleanup functions registered with [`Owner::on_cleanup`] on this owner, without
-    /// cleaning up its children or dropping its arena-allocated values.
-    pub fn run_cleanups(&self) {
-        #[cfg(feature = "sandboxed-arenas")]
-        let arena = self.inner.read().or_poisoned().arena.clone();
-        #[cfg(feature = "sandboxed-arenas")]
-        let _restore = RestoreArena::try_install(&arena);
-
-        self.inner.run_cleanups();
     }
 
     /// Registers a function to be run the next time the current owner is cleaned up.
@@ -539,6 +582,39 @@ impl Drop for RestoreOwner {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct IsHydrating(pub bool);
 
+/// The reactive values previously owned by an [`Owner`].
+#[must_use]
+#[derive(Debug, Clone)]
+pub struct PreviousRun(Owner);
+
+impl PreviousRun {
+    /// Keeps alive values from the owner in the last [`PreviousRun::install`] call.
+    pub fn keep() -> Option<Self> {
+        PREVIOUS_RUN.with_borrow(|previous| previous.clone().map(PreviousRun))
+    }
+
+    /// Runs `fun`, which replaces the view built from these values, and then releases them.
+    pub fn replace_with<T>(self, fun: impl FnOnce() -> T) -> T {
+        Self::install(Some(self.0), fun)
+    }
+
+    fn install<T>(previous: Option<Owner>, fun: impl FnOnce() -> T) -> T {
+        struct Restore(Option<Owner>);
+
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let outer = self.0.take();
+                // drop the released values after the borrow ends, as cleaning them up can run
+                // arbitrary code
+                let _released = PREVIOUS_RUN.replace(outer);
+            }
+        }
+
+        let _restore = Restore(PREVIOUS_RUN.replace(previous));
+        fun()
+    }
+}
+
 /// Registers a function to be run the next time the current owner is cleaned up.
 ///
 /// Because the ownership model is associated with reactive nodes, each "decision point" in an
@@ -630,8 +706,6 @@ impl Drop for OwnerInner {
 
 trait Cleanup {
     fn cleanup(&self);
-
-    fn run_cleanups(&self);
 }
 
 impl Cleanup for RwLock<OwnerInner> {
@@ -641,16 +715,22 @@ impl Cleanup for RwLock<OwnerInner> {
         #[cfg(feature = "sandboxed-arenas")]
         let _restore = RestoreArena::try_install(&arena);
 
-        let (nodes, children) = {
+        let (cleanups, nodes, children) = {
             let mut lock = self.write().or_poisoned();
-            (mem::take(&mut lock.nodes), mem::take(&mut lock.children))
+            (
+                mem::take(&mut lock.cleanups),
+                mem::take(&mut lock.nodes),
+                mem::take(&mut lock.children),
+            )
         };
         for child in children {
             if let Some(child) = child.upgrade() {
                 child.cleanup();
             }
         }
-        self.run_cleanups();
+        for cleanup in cleanups {
+            cleanup();
+        }
 
         if !nodes.is_empty() {
             let mut nodes_to_drop = Vec::with_capacity(nodes.len());
@@ -667,13 +747,6 @@ impl Cleanup for RwLock<OwnerInner> {
                     nodes_to_drop.extend(arena.remove(node));
                 }
             }
-        }
-    }
-
-    fn run_cleanups(&self) {
-        let cleanups = mem::take(&mut self.write().or_poisoned().cleanups);
-        for cleanup in cleanups {
-            cleanup();
         }
     }
 }
@@ -849,40 +922,61 @@ mod tests {
         }));
     }
 
-    /// `run_cleanups` does not dispose of the owner's values or clean up its children.
+    /// `with_deferred_cleanup` runs the earlier run's cleanup functions before `fun`, and
+    /// disposes of its values and children after `fun` returns, unless a `PreviousRun` was kept.
     #[test]
-    fn run_cleanups_keeps_values_and_children() {
+    fn with_deferred_cleanup_disposes_after_run() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        let owner = Owner::new();
-        let runs = Arc::new(AtomicUsize::new(0));
-        let child_runs = Arc::new(AtomicUsize::new(0));
-        let value = owner.with(|| {
-            let runs = Arc::clone(&runs);
+        let root = Owner::new();
+        root.with(|| provide_context(42usize));
+        let owner = root.child();
+        let cleanups = Arc::new(AtomicUsize::new(0));
+        let get =
+            |value: StoredValue<usize>| root.with(|| value.try_get_value());
+
+        let (first, child) = owner.with(|| {
+            let cleanups = Arc::clone(&cleanups);
             on_cleanup(move || {
-                runs.fetch_add(1, Ordering::SeqCst);
+                cleanups.fetch_add(1, Ordering::SeqCst);
             });
-            StoredValue::new(1)
+            (StoredValue::new(1), Owner::new())
         });
-        let child = owner.child();
-        child.with(|| {
-            let child_runs = Arc::clone(&child_runs);
-            on_cleanup(move || {
-                child_runs.fetch_add(1, Ordering::SeqCst);
-            });
+        let child_value = child.with(|| StoredValue::new(10));
+
+        let second = owner.with_deferred_cleanup(|| {
+            // cleanup functions run first, but the earlier values are still alive
+            assert_eq!(cleanups.load(Ordering::SeqCst), 1);
+            assert_eq!(get(first), Some(1));
+            assert_eq!(get(child_value), Some(10));
+            StoredValue::new(2)
         });
+        assert_eq!(get(first), None);
+        assert_eq!(get(child_value), None);
+        assert_eq!(get(second), Some(2));
+        // the child still reaches contexts through the owner, which was never replaced
+        assert_eq!(child.with(use_context::<usize>), Some(42));
 
-        owner.run_cleanups();
-        assert_eq!(runs.load(Ordering::SeqCst), 1);
-        assert_eq!(child_runs.load(Ordering::SeqCst), 0);
-        assert_eq!(owner.with(|| value.try_get_value()), Some(1));
+        // keeping the previous run keeps its values alive
+        let kept = owner.with_deferred_cleanup(PreviousRun::keep);
+        assert!(kept.is_some());
+        assert_eq!(get(second), Some(2));
+        drop(kept);
+        assert_eq!(get(second), None);
+        assert!(PreviousRun::keep().is_none());
 
-        // each cleanup function only runs once
-        owner.run_cleanups();
-        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        // `replace_with` makes the values available to `keep` while it runs, then releases them
+        let third = owner.with(|| StoredValue::new(3));
+        let kept = owner.with_deferred_cleanup(PreviousRun::keep).unwrap();
+        let rekept = kept.replace_with(|| {
+            assert_eq!(get(third), Some(3));
+            PreviousRun::keep()
+        });
+        assert_eq!(get(third), Some(3));
+        drop(rekept);
+        assert_eq!(get(third), None);
 
-        drop(owner);
-        assert_eq!(child_runs.load(Ordering::SeqCst), 1);
-        assert_eq!(value.try_get_value(), None);
+        // a run that created nothing has nothing to keep
+        owner.with_deferred_cleanup(|| assert!(PreviousRun::keep().is_none()));
     }
 }

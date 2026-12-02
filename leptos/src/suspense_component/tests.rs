@@ -532,3 +532,60 @@ fn pausing_ancestor_pauses_effects_created_in_reactive_function() {
         drop(state);
     });
 }
+
+/// A view whose `rebuild` keeps the state it was first built with, like a router that keeps an
+/// outlet that is still matched when the URL changes.
+struct KeepFirst<T>(T);
+
+impl<T: Render> Render for KeepFirst<T> {
+    type State = T::State;
+
+    fn build(self) -> Self::State {
+        self.0.build()
+    }
+
+    fn rebuild(self, _state: &mut Self::State) {}
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct OuterContext(i32);
+
+/// A reactive function built in one run of an outer reactive function, and kept by the outer
+/// function's rebuild when the outer function runs again, can still read contexts provided above
+/// the outer function.
+#[test]
+fn view_kept_by_rebuild_can_read_context_after_outer_rerun() {
+    _ = Executor::init_futures_executor();
+    Owner::new().with(|| {
+        provide_context(OuterContext(42));
+        let outer = RwSignal::new(0);
+        let inner = RwSignal::new(0);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let drops = Arc::new(AtomicUsize::new(0));
+        let state = {
+            let seen = Arc::clone(&seen);
+            move || {
+                outer.track();
+                let seen = Arc::clone(&seen);
+                let drops = Arc::clone(&drops);
+                KeepFirst(move || {
+                    inner.track();
+                    seen.lock().unwrap().push(use_context::<OuterContext>());
+                    DropProbe(Arc::clone(&drops))
+                })
+            }
+        }
+        .build();
+
+        outer.set(1);
+        poll_local_repeatedly();
+        inner.set(1);
+        poll_local_repeatedly();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [Some(OuterContext(42)), Some(OuterContext(42))]
+        );
+
+        drop(state);
+    });
+}
