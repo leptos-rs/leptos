@@ -23,7 +23,7 @@ use reactive_graph::{
         AnySource, AnySubscriber, Observer, ReactiveNode, Source, Subscriber,
         ToAnySubscriber, WithObserver,
     },
-    owner::{Owner, on_cleanup, provide_context, use_context},
+    owner::{PreviousRun, on_cleanup, provide_context, use_context},
 };
 use std::{
     cell::RefCell,
@@ -141,7 +141,7 @@ where
     T: Render,
 {
     inner: Rc<RefCell<OptionState<T>>>,
-    owner: Rc<RefCell<Option<Owner>>>,
+    previous_run: Rc<RefCell<Option<PreviousRun>>>,
 }
 
 impl<T> Mountable for SuspendState<T>
@@ -223,7 +223,7 @@ where
 
         SuspendState {
             inner,
-            owner: Rc::new(RefCell::new(Owner::current())),
+            previous_run: Default::default(),
         }
     }
 
@@ -241,10 +241,16 @@ where
         let id = use_context::<SuspenseContext>().map(|sc| sc.task_id());
         let error_hook = use_context::<Arc<dyn ErrorHook>>();
 
+        // the current view stays mounted until the future resolves: keep what was created
+        // alongside it alive until then. if an earlier rebuild is still pending, the current
+        // view is the one from before that rebuild, which is already being kept.
+        if state.previous_run.borrow().is_none() {
+            *state.previous_run.borrow_mut() = PreviousRun::keep();
+        }
+
         // spawn the future, and rebuild the state when it resolves
         reactive_graph::spawn_local_scoped({
-            let owner = Owner::current();
-            let state_owner = Rc::clone(&state.owner);
+            let previous_run = Rc::clone(&state.previous_run);
             let state = Rc::clone(&state.inner);
             async move {
                 let _guard = error_hook
@@ -259,8 +265,16 @@ where
                 // has no parent
                 Executor::tick().await;
                 if let Ok(value) = value {
-                    Some(value).rebuild(&mut *state.borrow_mut());
-                    *state_owner.borrow_mut() = owner;
+                    // a nested `Suspend` that is rebuilt here can keep the previous view's
+                    // values alive until it resolves in turn
+                    let rebuild =
+                        || Some(value).rebuild(&mut *state.borrow_mut());
+                    match previous_run.take() {
+                        Some(previous_run) => {
+                            previous_run.replace_with(rebuild)
+                        }
+                        None => rebuild(),
+                    }
                 }
 
                 subscriber.forward();
@@ -446,7 +460,7 @@ where
 
         SuspendState {
             inner,
-            owner: Rc::new(RefCell::new(Owner::current())),
+            previous_run: Default::default(),
         }
     }
 
@@ -482,7 +496,7 @@ where
         subscriber.forward();
         SuspendState {
             inner,
-            owner: Rc::new(RefCell::new(Owner::current())),
+            previous_run: Default::default(),
         }
     }
 
