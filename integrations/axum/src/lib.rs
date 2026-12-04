@@ -95,10 +95,10 @@ use tower_http::services::ServeDir;
 pub(crate) mod private {
     use crate::RouterConfiguration;
 
-    pub trait Sealed {}
+    pub trait Sealed<S> {}
 
-    impl<S> Sealed for axum::Router<S> {}
-    impl<APP, CX, SH, S, SR, SP> Sealed
+    impl<S> Sealed<S> for axum::Router<S> {}
+    impl<APP, CX, SH, S, SR, SP> Sealed<S>
         for RouterConfiguration<APP, CX, SH, S, SR, SP>
     {
     }
@@ -2065,7 +2065,7 @@ where
 ///
 /// This trait is sealed and cannot be implemented for callers to avoid breaking backwards compatibility when
 /// new methods are added.
-pub trait LeptosRoutes<S>: private::Sealed
+pub trait LeptosRoutes<S>: private::Sealed<S>
 where
     S: Clone + Send + Sync + 'static,
     LeptosOptions: FromRef<S>,
