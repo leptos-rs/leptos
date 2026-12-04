@@ -32,8 +32,7 @@ pub use arena::sandboxed::Sandboxed;
 pub use arena_item::*;
 pub use context::*;
 pub use storage::*;
-#[allow(deprecated)] // allow exporting deprecated fn
-pub use stored_value::{FromLocal, StoredValue, store_value};
+pub use stored_value::{FromLocal, StoredValue};
 
 /// A reactive owner, which manages
 /// 1) the cancellation of [`Effect`](crate::effect::Effect)s,

@@ -209,7 +209,6 @@ where
 macro_rules! style_reactive {
     ($name:ident, <$($gen:ident),*>, $v:ty, $dry_resolve:literal, $( $where_clause:tt )*) =>
     {
-        #[allow(deprecated)]
         impl<$($gen),*> IntoStyle for $name<$($gen),*>
         where
             $v: IntoStyle + Clone + Send + Sync + 'static,
@@ -277,7 +276,6 @@ macro_rules! style_reactive {
             }
         }
 
-        #[allow(deprecated)]
         impl<$($gen),*> IntoStyleValue for $name<$($gen),*>
         where
             $v: IntoStyleValue + Send + Sync + Clone + 'static,
@@ -346,8 +344,6 @@ macro_rules! style_reactive {
 mod stable {
     use super::RenderEffect;
     use crate::html::style::{IntoStyle, IntoStyleValue};
-    #[allow(deprecated)]
-    use reactive_graph::wrappers::read::MaybeSignal;
     use reactive_graph::{
         computed::{ArcMemo, Memo},
         owner::Storage,
@@ -393,15 +389,6 @@ mod stable {
         S: Storage<V> + Storage<Option<V>>,
         S: Send + Sync + 'static,
     );
-    style_reactive!(
-        MaybeSignal,
-        <V, S>,
-        V,
-        true,
-        MaybeSignal<V, S>: Get<Value = V>,
-        S: Storage<V> + Storage<Option<V>>,
-        S: Send + Sync + 'static,
-    );
     style_reactive!(ArcRwSignal, <V>, V, false, ArcRwSignal<V>: Get<Value = V>);
     style_reactive!(ArcReadSignal, <V>, V, false, ArcReadSignal<V>: Get<Value = V>);
     style_reactive!(ArcMemo, <V>, V, true, ArcMemo<V>: Get<Value = V>);
@@ -412,7 +399,6 @@ mod stable {
 mod reactive_stores {
     use super::RenderEffect;
     use crate::html::style::{IntoStyle, IntoStyleValue};
-    #[allow(deprecated)]
     use reactive_graph::{owner::Storage, traits::Get};
     use reactive_stores::{
         ArcField, ArcStore, AtIndex, AtKeyed, DerefedField, Field,

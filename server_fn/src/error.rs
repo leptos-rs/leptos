@@ -1,5 +1,3 @@
-#![allow(deprecated)]
-
 use crate::{ContentType, Decodes, Encodes, Format, FormatType};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE};
 use bytes::Bytes;
@@ -26,142 +24,6 @@ impl From<ServerFnError> for Error {
     }
 }
 
-/// An empty value indicating that there is no custom error type associated
-/// with this server function.
-#[derive(
-    Debug,
-    Deserialize,
-    Serialize,
-    PartialEq,
-    Eq,
-    Hash,
-    PartialOrd,
-    Ord,
-    Clone,
-    Copy,
-)]
-#[cfg_attr(
-    feature = "rkyv",
-    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
-)]
-#[deprecated(
-    since = "0.8.0",
-    note = "Now server_fn can return any error type other than ServerFnError, \
-            so the WrappedServerError variant will be removed in 0.9.0"
-)]
-pub struct NoCustomError;
-
-// Implement `Display` for `NoCustomError`
-impl fmt::Display for NoCustomError {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "Unit Type Displayed")
-    }
-}
-
-impl FromStr for NoCustomError {
-    type Err = ();
-
-    fn from_str(_s: &str) -> Result<Self, Self::Err> {
-        Ok(NoCustomError)
-    }
-}
-
-/// Wraps some error type, which may implement any of [`Error`](trait@std::error::Error), [`Clone`], or
-/// [`Display`].
-#[derive(Debug)]
-#[deprecated(
-    since = "0.8.0",
-    note = "Now server_fn can return any error type other than ServerFnError, \
-            so the WrappedServerError variant will be removed in 0.9.0"
-)]
-pub struct WrapError<T>(pub T);
-
-/// A helper macro to convert a variety of different types into `ServerFnError`.
-/// This should mostly be used if you are implementing `From<ServerFnError>` for `YourError`.
-#[macro_export]
-#[deprecated(
-    since = "0.8.0",
-    note = "Now server_fn can return any error type other than ServerFnError, \
-            so the WrappedServerError variant will be removed in 0.9.0"
-)]
-macro_rules! server_fn_error {
-    () => {{
-        use $crate::{ViaError, WrapError};
-        (&&&&&WrapError(())).to_server_error()
-    }};
-    ($err:expr) => {{
-        use $crate::error::{ViaError, WrapError};
-        match $err {
-            error => (&&&&&WrapError(error)).to_server_error(),
-        }
-    }};
-}
-
-/// This trait serves as the conversion method between a variety of types
-/// and [`ServerFnError`].
-#[deprecated(
-    since = "0.8.0",
-    note = "Now server_fn can return any error type other than ServerFnError, \
-            so users should place their custom error type instead of \
-            ServerFnError"
-)]
-pub trait ViaError<E> {
-    /// Converts something into an error.
-    fn to_server_error(&self) -> ServerFnError<E>;
-}
-
-// This impl should catch if you fed it a [`ServerFnError`] already.
-impl<E: ServerFnErrorKind + std::error::Error + Clone> ViaError<E>
-    for &&&&WrapError<ServerFnError<E>>
-{
-    fn to_server_error(&self) -> ServerFnError<E> {
-        self.0.clone()
-    }
-}
-
-// A type tag for ServerFnError so we can special case it
-#[deprecated]
-pub(crate) trait ServerFnErrorKind {}
-
-impl ServerFnErrorKind for ServerFnError {}
-
-// This impl should catch passing () or nothing to server_fn_error
-impl ViaError<NoCustomError> for &&&WrapError<()> {
-    fn to_server_error(&self) -> ServerFnError {
-        ServerFnError::WrappedServerError(NoCustomError)
-    }
-}
-
-// This impl will catch any type that implements any type that impls
-// Error and Clone, so that it can be wrapped into ServerFnError
-impl<E: std::error::Error + Clone> ViaError<E> for &&WrapError<E> {
-    fn to_server_error(&self) -> ServerFnError<E> {
-        ServerFnError::WrappedServerError(self.0.clone())
-    }
-}
-
-// If it doesn't impl Error, but does impl Display and Clone,
-// we can still wrap it in String form
-impl<E: Display + Clone> ViaError<E> for &WrapError<E> {
-    fn to_server_error(&self) -> ServerFnError<E> {
-        ServerFnError::ServerError(self.0.to_string())
-    }
-}
-
-// This is what happens if someone tries to pass in something that does
-// not meet the above criteria
-impl<E> ViaError<E> for WrapError<E> {
-    #[track_caller]
-    fn to_server_error(&self) -> ServerFnError<E> {
-        panic!(
-            "At {}, you call `to_server_error()` or use  `server_fn_error!` \
-             with a value that does not implement `Clone` and either `Error` \
-             or `Display`.",
-            std::panic::Location::caller()
-        );
-    }
-}
-
 /// A type that can be used as the return type of the server function for easy error conversion with `?` operator.
 /// This type can be replaced with any other error type that implements `FromServerFnError`.
 ///
@@ -173,15 +35,7 @@ impl<E> ViaError<E> for WrapError<E> {
     feature = "rkyv",
     derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
 )]
-pub enum ServerFnError<E = NoCustomError> {
-    #[deprecated(
-        since = "0.8.0",
-        note = "Now server_fn can return any error type other than \
-                ServerFnError, so users should place their custom error type \
-                instead of ServerFnError"
-    )]
-    /// A user-defined custom error type, which defaults to [`NoCustomError`].
-    WrappedServerError(E),
+pub enum ServerFnError {
     /// Error while trying to register the server function (only occurs in case of poisoned RwLock).
     Registration(String),
     /// Occurs on the client if there is a network error while trying to run function on server.
@@ -202,16 +56,10 @@ pub enum ServerFnError<E = NoCustomError> {
     MissingArg(String),
 }
 
-impl ServerFnError<NoCustomError> {
+impl ServerFnError {
     /// Constructs a new [`ServerFnError::ServerError`] from some other type.
     pub fn new(msg: impl ToString) -> Self {
         Self::ServerError(msg.to_string())
-    }
-}
-
-impl<CustErr> From<CustErr> for ServerFnError<CustErr> {
-    fn from(value: CustErr) -> Self {
-        ServerFnError::WrappedServerError(value)
     }
 }
 
@@ -221,10 +69,7 @@ impl<E: std::error::Error> From<E> for ServerFnError {
     }
 }
 
-impl<CustErr> Display for ServerFnError<CustErr>
-where
-    CustErr: Display,
-{
+impl Display for ServerFnError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ServerFnError::Registration(s) => write!(
@@ -253,7 +98,6 @@ where
             ServerFnError::Response(s) => {
                 write!(f, "error generating HTTP response: {s}")
             }
-            ServerFnError::WrappedServerError(e) => write!(f, "{e}"),
         }
     }
 }
@@ -269,18 +113,12 @@ impl FormatType for ServerFnErrorEncoding {
     const FORMAT_TYPE: Format = Format::Text;
 }
 
-impl<CustErr> Encodes<ServerFnError<CustErr>> for ServerFnErrorEncoding
-where
-    CustErr: Display,
-{
+impl Encodes<ServerFnError> for ServerFnErrorEncoding {
     type Error = std::fmt::Error;
 
-    fn encode(output: &ServerFnError<CustErr>) -> Result<Bytes, Self::Error> {
+    fn encode(output: &ServerFnError) -> Result<Bytes, Self::Error> {
         let mut buf = String::new();
         let result = match output {
-            ServerFnError::WrappedServerError(e) => {
-                write!(&mut buf, "WrappedServerFn|{e}")
-            }
             ServerFnError::Registration(e) => {
                 write!(&mut buf, "Registration|{e}")
             }
@@ -311,13 +149,10 @@ where
     }
 }
 
-impl<CustErr> Decodes<ServerFnError<CustErr>> for ServerFnErrorEncoding
-where
-    CustErr: FromStr,
-{
+impl Decodes<ServerFnError> for ServerFnErrorEncoding {
     type Error = String;
 
-    fn decode(bytes: Bytes) -> Result<ServerFnError<CustErr>, Self::Error> {
+    fn decode(bytes: Bytes) -> Result<ServerFnError, Self::Error> {
         let data = String::from_utf8(bytes.into())
             .map_err(|err| format!("UTF-8 conversion error: {err}"))?;
 
@@ -326,11 +161,6 @@ where
                 format!("Invalid format: missing delimiter in {data:?}")
             })
             .and_then(|(ty, data)| match ty {
-                "WrappedServerFn" => CustErr::from_str(data)
-                    .map(ServerFnError::WrappedServerError)
-                    .map_err(|_| {
-                        format!("Failed to parse CustErr from {data:?}")
-                    }),
                 "Registration" => {
                     Ok(ServerFnError::Registration(data.to_string()))
                 }
@@ -355,10 +185,7 @@ where
     }
 }
 
-impl<CustErr> FromServerFnError for ServerFnError<CustErr>
-where
-    CustErr: std::fmt::Debug + Display + FromStr + 'static,
-{
+impl FromServerFnError for ServerFnError {
     type Encoder = ServerFnErrorEncoding;
 
     fn from_server_fn_error(value: ServerFnErrorErr) -> Self {
@@ -387,19 +214,6 @@ where
             ServerFnErrorErr::UnsupportedRequestMethod(value) => {
                 ServerFnError::Request(value)
             }
-        }
-    }
-}
-
-impl<E> std::error::Error for ServerFnError<E>
-where
-    E: std::error::Error + 'static,
-    ServerFnError<E>: std::fmt::Display,
-{
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            ServerFnError::WrappedServerError(e) => Some(e),
-            _ => None,
         }
     }
 }
@@ -522,14 +336,8 @@ impl<E: FromServerFnError> ServerFnUrlError<E> {
     }
 }
 
-impl<E> From<ServerFnUrlError<E>> for ServerFnError<E> {
-    fn from(error: ServerFnUrlError<E>) -> Self {
-        error.error.into()
-    }
-}
-
-impl<E> From<ServerFnUrlError<ServerFnError<E>>> for ServerFnError<E> {
-    fn from(error: ServerFnUrlError<ServerFnError<E>>) -> Self {
+impl From<ServerFnUrlError<ServerFnError>> for ServerFnError {
+    fn from(error: ServerFnUrlError<ServerFnError>) -> Self {
         error.error
     }
 }

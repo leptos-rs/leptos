@@ -531,36 +531,3 @@ where
             .expect("tried to set effect that has been stopped")
     }
 }
-
-/// Creates an [`Effect`].
-#[inline(always)]
-#[track_caller]
-#[deprecated = "This function is being removed to conform to Rust idioms. \
-                Please use `Effect::new()` instead."]
-pub fn create_effect<T>(
-    fun: impl FnMut(Option<T>) -> T + 'static,
-) -> Effect<LocalStorage>
-where
-    T: 'static,
-{
-    Effect::new(fun)
-}
-
-/// Creates an [`Effect`], equivalent to [Effect::watch].
-#[inline(always)]
-#[track_caller]
-#[deprecated = "This function is being removed to conform to Rust idioms. \
-                Please use `Effect::watch()` instead."]
-pub fn watch<W, T>(
-    deps: impl Fn() -> W + 'static,
-    callback: impl Fn(&W, Option<&W>, Option<T>) -> T + Clone + 'static,
-    immediate: bool,
-) -> impl Fn() + Clone
-where
-    W: Clone + 'static,
-    T: 'static,
-{
-    let watch = Effect::watch(deps, callback, immediate);
-
-    move || watch.stop()
-}

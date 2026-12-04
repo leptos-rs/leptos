@@ -26,8 +26,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::SignalOrFn;
-    #[allow(deprecated)]
-    use crate::wrappers::read::MaybeSignal;
     use crate::{
         computed::Memo,
         owner::Owner,
@@ -65,7 +63,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(deprecated)]
     fn coverage_across_signal_types() {
         let owner = Owner::new();
         owner.set();
@@ -82,7 +79,6 @@ mod tests {
         assert_eq!(accepts_signal_or_fn(RwSignal::new(1)), 1);
         assert_eq!(accepts_signal_or_fn(Memo::new(|_| 2)), 2);
         assert_eq!(accepts_signal_or_fn(Signal::derive(|| 3)), 3);
-        assert_eq!(accepts_signal_or_fn(MaybeSignal::from(4)), 4);
         assert_eq!(accepts_signal_or_fn(ArcRwSignal::new(5)), 5);
         assert_eq!(accepts_signal_or_fn_opt(MaybeProp::from(6)), Some(6));
         assert_eq!(accepts_signal_or_fn(|| 7), 7);

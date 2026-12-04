@@ -898,21 +898,6 @@ where
             .unwrap_or_else(unwrap_signal!(self))
             .into()
     }
-
-    /// The current argument that was dispatched to the async function. This value will
-    /// be `Some` while we are waiting for it to resolve, and `None` after it has resolved.
-    ///
-    /// Returns a thread-local signal using
-    /// [`LocalStorage`](crate::owner::LocalStorage).
-    #[track_caller]
-    #[deprecated = "You can now use .input() for any value, whether it's \
-                    thread-safe or not."]
-    pub fn input_local(&self) -> MappedSignal<Option<I>> {
-        self.inner
-            .try_with_value(|inner| inner.input())
-            .unwrap_or_else(unwrap_signal!(self))
-            .into()
-    }
 }
 
 impl<I, O> Action<I, O>
@@ -950,25 +935,6 @@ where
     /// ```
     #[track_caller]
     pub fn value(&self) -> MappedSignal<Option<O>> {
-        self.inner
-            .try_with_value(|inner| inner.value())
-            .unwrap_or_else(unwrap_signal!(self))
-            .into()
-    }
-
-    /// The most recent return value of the `async` function. This will be `None` before
-    /// the action has ever run successfully, and subsequently will always be `Some(_)`,
-    /// holding the old value until a new value has been received.
-    ///
-    /// Returns a thread-local signal using
-    /// [`LocalStorage`](crate::owner::LocalStorage).
-    #[deprecated = "You can now use .value() for any value, whether it's \
-                    thread-safe or not."]
-    #[track_caller]
-    pub fn value_local(&self) -> MappedSignal<Option<O>>
-    where
-        O: Send + Sync,
-    {
         self.inner
             .try_with_value(|inner| inner.value())
             .unwrap_or_else(unwrap_signal!(self))
@@ -1120,58 +1086,3 @@ impl<I, O> Clone for Action<I, O> {
 }
 
 impl<I, O> Copy for Action<I, O> {}
-
-/// Creates a new action. This is lazy: it does not run the action function until some value
-/// is dispatched.
-///
-/// The constructor takes a function which will create a new `Future` from some input data.
-/// When the action is dispatched, this `action_fn` will run, and the `Future` it returns will
-/// be spawned.
-///
-/// The `action_fn` must be `Send + Sync` so that the `ArcAction` is `Send + Sync`. The
-/// `Future` must be `Send` so that it can be moved across threads by the async executor as
-/// needed. In order to be stored in the `Copy` arena, the input and output types should also
-/// be `Send + Sync`.
-///
-/// ```rust
-/// # use reactive_graph::actions::*;
-/// # use reactive_graph::prelude::*;
-/// # tokio_test::block_on(async move {
-/// # any_spawner::Executor::init_tokio(); let owner = reactive_graph::owner::Owner::new(); owner.set();
-/// # let _guard = reactive_graph::diagnostics::SpecialNonReactiveZone::enter();
-/// let act = Action::new(|n: &u8| {
-///     let n = n.to_owned();
-///     async move { n * 2 }
-/// });
-///
-/// act.dispatch(3);
-/// assert_eq!(act.input().get(), Some(3));
-///
-/// // Remember that async functions already return a future if they are
-/// // not `await`ed. You can save keystrokes by leaving out the `async move`
-///
-/// let act2 = Action::new(|n: &String| yell(n.to_owned()));
-/// act2.dispatch(String::from("i'm in a doctest"));
-/// # tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-///
-/// // after it resolves
-/// assert_eq!(act2.value().get(), Some("I'M IN A DOCTEST".to_string()));
-///
-/// async fn yell(n: String) -> String {
-///     n.to_uppercase()
-/// }
-/// # });
-/// ```
-#[inline(always)]
-#[track_caller]
-#[deprecated = "This function is being removed to conform to Rust idioms. \
-                Please use `Action::new()` instead."]
-pub fn create_action<I, O, F, Fu>(action_fn: F) -> Action<I, O>
-where
-    I: Send + Sync + 'static,
-    O: Send + Sync + 'static,
-    F: Fn(&I) -> Fu + Send + Sync + 'static,
-    Fu: Future<Output = O> + Send + 'static,
-{
-    Action::new(action_fn)
-}

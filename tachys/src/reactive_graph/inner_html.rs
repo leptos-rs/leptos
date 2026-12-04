@@ -89,7 +89,6 @@ where
 macro_rules! inner_html_reactive {
     ($name:ident, <$($gen:ident),*>, $v:ty, $dry_resolve:literal, $( $where_clause:tt )*) =>
     {
-        #[allow(deprecated)]
         impl<$($gen),*> InnerHtmlValue for $name<$($gen),*>
         where
             $v: InnerHtmlValue + Clone + Send + Sync + 'static,
@@ -153,8 +152,6 @@ macro_rules! inner_html_reactive {
 
 mod stable {
     use crate::html::element::InnerHtmlValue;
-    #[allow(deprecated)]
-    use reactive_graph::wrappers::read::MaybeSignal;
     use reactive_graph::{
         computed::{ArcMemo, Memo},
         effect::RenderEffect,
@@ -200,15 +197,6 @@ mod stable {
         S: Storage<V> + Storage<Option<V>>,
         S: Send + Sync + 'static,
     );
-    inner_html_reactive!(
-        MaybeSignal,
-        <V, S>,
-        V,
-        true,
-        MaybeSignal<V, S>: Get<Value = V>,
-        S: Storage<V> + Storage<Option<V>>,
-        S: Send + Sync + 'static,
-    );
     inner_html_reactive!(ArcRwSignal, <V>, V, false, ArcRwSignal<V>: Get<Value = V>);
     inner_html_reactive!(ArcReadSignal, <V>, V, false, ArcReadSignal<V>: Get<Value = V>);
     inner_html_reactive!(ArcMemo, <V>, V, true, ArcMemo<V>: Get<Value = V>);
@@ -218,7 +206,6 @@ mod stable {
 #[cfg(feature = "reactive_stores")]
 mod reactive_stores {
     use crate::html::element::InnerHtmlValue;
-    #[allow(deprecated)]
     use reactive_graph::{effect::RenderEffect, owner::Storage, traits::Get};
     use reactive_stores::{
         ArcField, ArcStore, AtIndex, AtKeyed, DerefedField, Field,
