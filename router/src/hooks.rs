@@ -265,6 +265,9 @@ pub(crate) fn use_resolved_path(
 /// This should only be called on the client; it does nothing during
 /// server rendering.
 ///
+/// A `javascript:` URL is refused: an error is logged and no navigation
+/// happens.
+///
 /// ```rust
 /// # if false { // can't actually navigate, no <Router/>
 /// let navigate = leptos_router::hooks::use_navigate();

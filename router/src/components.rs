@@ -169,6 +169,14 @@ impl RouterContext {
         }
 
         if url.origin() != current.origin() {
+            if web_sys::Url::new(path)
+                .is_ok_and(|parsed| parsed.protocol() == "javascript:")
+            {
+                leptos::logging::error!(
+                    "Refusing to navigate to a javascript: URL: {path:?}"
+                );
+                return;
+            }
             window().location().set_href(path).unwrap();
             return;
         }
@@ -552,6 +560,9 @@ define_protected_parent_route!(NestedRoute<Segments, Children, (), impl Fn() -> 
 /// and sets a `Location` header. If rendered in the browser, it uses client-side navigation to redirect.
 /// In either case, it resolves the route relative to the current route. (To use
 /// an absolute path, prefix it with `/`).
+///
+/// In the browser, a `javascript:` URL is refused: an error is logged and no
+/// navigation happens.
 ///
 /// **Note**: Support for server-side redirects is provided by the server framework
 /// integrations ([`leptos_actix`] and [`leptos_axum`]. If you’re not using one of those

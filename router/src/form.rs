@@ -457,11 +457,14 @@ fn extract_form_attributes(
                 let form = form.unchecked_into::<web_sys::HtmlFormElement>();
                 Some((
                     form.get_attribute("method")
-                        .unwrap_or_else(|| "get".to_string()),
+                        .unwrap_or_else(|| "get".to_string())
+                        .to_lowercase(),
                     form.get_attribute("action").unwrap_or_default(),
-                    form.get_attribute("enctype").unwrap_or_else(|| {
-                        "application/x-www-form-urlencoded".to_string()
-                    }),
+                    form.get_attribute("enctype")
+                        .unwrap_or_else(|| {
+                            "application/x-www-form-urlencoded".to_string()
+                        })
+                        .to_lowercase(),
                 ))
             }
         },
