@@ -4,7 +4,10 @@ use crate::{
 };
 use indexmap::IndexMap;
 use itertools::{EitherOrBoth, Itertools};
-use reactive_graph::traits::{Notify, UntrackableGuard};
+use reactive_graph::{
+    signal::ArcTrigger,
+    traits::{Notify, UntrackableGuard},
+};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap},
@@ -40,14 +43,16 @@ where
         let path = self.path_unkeyed().into_iter().collect::<StorePath>();
         let keys = self.keys();
 
+        let mut notifications = PatchNotifications::default();
         if let Some(mut writer) = self.writer() {
             // don't track the writer for the whole store
             writer.untrack();
             let mut notify = |path: &StorePath, kind: PatchNotification| {
-                notify_path(self, path, kind);
+                notifications.record(self, path, kind);
             };
             writer.patch_field(new, &path, &mut notify, keys.as_ref());
         }
+        notifications.notify();
     }
 }
 
@@ -71,11 +76,12 @@ where
         let path = self.path_unkeyed().into_iter().collect::<StorePath>();
         let keys = self.keys();
 
+        let mut notifications = PatchNotifications::default();
         let structure_changed = if let Some(mut writer) = self.writer() {
             // don't track the writer for the whole store
             writer.untrack();
             let mut notify = |path: &StorePath, kind: PatchNotification| {
-                notify_path(self, path, kind);
+                notifications.record(self, path, kind);
             };
             writer.patch_field_keyed(
                 new,
@@ -89,8 +95,9 @@ where
         };
 
         if structure_changed {
-            notify_path(self, &path, PatchNotification::Structure);
+            notifications.record(self, &path, PatchNotification::Structure);
         }
+        notifications.notify();
 
         self.update_keys();
     }
@@ -111,31 +118,47 @@ pub enum PatchNotification {
 /// The callback used to report which fields changed during a patch.
 pub type PatchNotify<'a> = dyn FnMut(&StorePath, PatchNotification) + 'a;
 
-fn notify_path<S>(field: &S, path: &StorePath, kind: PatchNotification)
-where
-    S: StoreField,
-{
-    match kind {
-        PatchNotification::Value => {
-            field.triggers_for_path_unkeyed(path.to_owned()).notify();
-        }
-        PatchNotification::Structure => {
-            // Only notify `children` (not `this`) at the collection path, so that
-            // individual keyed items — which track `this` on all ancestor paths —
-            // are not spuriously notified when only the collection order has changed.
-            let mut ancestor_path = path.to_owned();
-            let mut triggers = Vec::with_capacity(path.len() + 1);
-            triggers.push(field.get_trigger_unkeyed(path.to_owned()).children);
-            while !ancestor_path.is_empty() {
-                ancestor_path.pop();
-                triggers.push(
-                    field.get_trigger_unkeyed(ancestor_path.clone()).children,
-                );
+#[derive(Default)]
+struct PatchNotifications {
+    collections: Vec<ArcTrigger>,
+    collection_ancestors: Vec<ArcTrigger>,
+    values: Vec<ArcTrigger>,
+}
+
+impl PatchNotifications {
+    fn record<S>(
+        &mut self,
+        field: &S,
+        path: &StorePath,
+        kind: PatchNotification,
+    ) where
+        S: StoreField,
+    {
+        match kind {
+            PatchNotification::Value => {
+                self.values
+                    .extend(field.triggers_for_path_unkeyed(path.to_owned()));
             }
-            for trigger in triggers.iter().rev() {
-                trigger.notify();
+            PatchNotification::Structure => {
+                // Only notify `children` (not `this`) at the collection path, so that
+                // individual keyed items — which track `this` on all ancestor paths —
+                // are not spuriously notified when only the collection order has changed.
+                let mut path = path.to_owned();
+                self.collections
+                    .push(field.get_trigger_unkeyed(path.clone()).children);
+                while !path.is_empty() {
+                    path.pop();
+                    self.collection_ancestors
+                        .push(field.get_trigger_unkeyed(path.clone()).children);
+                }
             }
         }
+    }
+
+    fn notify(self) {
+        self.collections.notify();
+        self.collection_ancestors.notify();
+        self.values.notify();
     }
 }
 
