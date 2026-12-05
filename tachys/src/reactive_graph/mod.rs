@@ -623,7 +623,6 @@ where
 macro_rules! reactive_impl {
     ($name:ident, <$($gen:ident),*>, $v:ty, $dry_resolve:literal, $( $where_clause:tt )*) =>
     {
-        #[allow(deprecated)]
         impl<$($gen),*> Render for $name<$($gen),*>
         where
             $v: Render + Clone + Send + Sync + 'static,
@@ -646,7 +645,6 @@ macro_rules! reactive_impl {
             }
         }
 
-        #[allow(deprecated)]
         impl<$($gen),*> AddAnyAttr for $name<$($gen),*>
         where
             $v: RenderHtml + Clone + Send + Sync + 'static,
@@ -663,7 +661,6 @@ macro_rules! reactive_impl {
             }
         }
 
-        #[allow(deprecated)]
         impl<$($gen),*> RenderHtml for $name<$($gen),*>
         where
             $v: RenderHtml + Clone + Send + Sync + 'static,
@@ -737,7 +734,6 @@ macro_rules! reactive_impl {
             }
         }
 
-        #[allow(deprecated)]
         impl<$($gen),*> AttributeValue for $name<$($gen),*>
         where
             $v: AttributeValue + Send + Sync + Clone + 'static,
@@ -814,8 +810,6 @@ mod stable {
             add_attr::AddAnyAttr,
         },
     };
-    #[allow(deprecated)]
-    use reactive_graph::wrappers::read::MaybeSignal;
     use reactive_graph::{
         computed::{ArcMemo, Memo},
         effect::RenderEffect,
@@ -862,15 +856,6 @@ mod stable {
         S: Send + Sync + 'static,
     );
     reactive_impl!(
-        MaybeSignal,
-        <V, S>,
-        V,
-        true,
-        MaybeSignal<V, S>: Get<Value = V>,
-        S: Storage<V> + Storage<Option<V>>,
-        S: Send + Sync + 'static,
-    );
-    reactive_impl!(
         MaybeProp,
         <V, S>,
         Option<V>,
@@ -899,7 +884,6 @@ mod reactive_stores {
             add_attr::AddAnyAttr,
         },
     };
-    #[allow(deprecated)]
     use reactive_graph::{effect::RenderEffect, owner::Storage, traits::Get};
     use reactive_stores::{
         ArcField, ArcStore, AtIndex, AtKeyed, DerefedField, Field,

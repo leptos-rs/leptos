@@ -527,7 +527,6 @@ where
 macro_rules!  tuple_class_reactive {
     ($name:ident, <$($impl_gen:ident),*>, <$($gen:ident),*>, $dry_resolve:literal, $( $where_clause:tt )*) =>
     {
-        #[allow(deprecated)]
         impl<$($impl_gen),*>  IntoClass for (&'static str, $name<$($gen),*>)
         where
             $($where_clause)*
@@ -617,7 +616,6 @@ macro_rules!  tuple_class_reactive {
 macro_rules!  class_reactive {
     ($name:ident, <$($gen:ident),*>, $v:ty, $dry_resolve:literal, $( $where_clause:tt )*) =>
     {
-        #[allow(deprecated)]
         impl<$($gen),*> IntoClass for $name<$($gen),*>
         where
             $v: IntoClass + Clone + Send + Sync + 'static,
@@ -694,8 +692,6 @@ macro_rules!  class_reactive {
 mod stable {
     use super::{RenderEffect, RenderEffectWithClassName};
     use crate::{html::class::IntoClass, renderer::Rndr};
-    #[allow(deprecated)]
-    use reactive_graph::wrappers::read::MaybeSignal;
     use reactive_graph::{
         computed::{ArcMemo, Memo},
         owner::Storage,
@@ -736,15 +732,6 @@ mod stable {
         V,
         true,
         Signal<V, S>: Get<Value = V>,
-        S: Storage<V> + Storage<Option<V>>,
-        S: Send + Sync + 'static,
-    );
-    class_reactive!(
-        MaybeSignal,
-        <V, S>,
-        V,
-        true,
-        MaybeSignal<V, S>: Get<Value = V>,
         S: Storage<V> + Storage<Option<V>>,
         S: Send + Sync + 'static,
     );
@@ -789,15 +776,6 @@ mod stable {
         S: Storage<bool>,
         S: Send + 'static,
     );
-    tuple_class_reactive!(
-        MaybeSignal,
-        <S>,
-        <bool, S>,
-        true,
-        MaybeSignal<bool, S>: Get<Value = bool>,
-        S: Storage<bool>,
-        S: Send + 'static,
-    );
     tuple_class_reactive!(ArcRwSignal,<>, <bool>, false, ArcRwSignal<bool>: Get<Value = bool>);
     tuple_class_reactive!(ArcReadSignal,<>, <bool>, false, ArcReadSignal<bool>: Get<Value = bool>);
     tuple_class_reactive!(ArcMemo,<>, <bool>, true, ArcMemo<bool>: Get<Value = bool>);
@@ -808,7 +786,6 @@ mod stable {
 mod reactive_stores {
     use super::{RenderEffect, RenderEffectWithClassName};
     use crate::{html::class::IntoClass, renderer::Rndr};
-    #[allow(deprecated)]
     use reactive_graph::{owner::Storage, traits::Get};
     use reactive_stores::{
         ArcField, ArcStore, AtIndex, AtKeyed, DerefedField, Field,

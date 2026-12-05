@@ -82,7 +82,6 @@ where
 macro_rules! property_reactive {
     ($name:ident, <$($gen:ident),*>, $v:ty, $( $where_clause:tt )*) =>
     {
-        #[allow(deprecated)]
         impl<$($gen),*> IntoProperty for $name<$($gen),*>
         where
             $v: IntoProperty + Clone + Send + Sync + 'static,
@@ -126,8 +125,6 @@ macro_rules! property_reactive {
 
 mod stable {
     use crate::html::property::IntoProperty;
-    #[allow(deprecated)]
-    use reactive_graph::wrappers::read::MaybeSignal;
     use reactive_graph::{
         computed::{ArcMemo, Memo},
         effect::RenderEffect,
@@ -169,14 +166,6 @@ mod stable {
         S: Storage<V> + Storage<Option<V>>,
         S: Send + Sync + 'static,
     );
-    property_reactive!(
-        MaybeSignal,
-        <V, S>,
-        V,
-        MaybeSignal<V, S>: Get<Value = V>,
-        S: Storage<V> + Storage<Option<V>>,
-        S: Send + Sync + 'static,
-    );
     property_reactive!(ArcRwSignal, <V>, V, ArcRwSignal<V>: Get<Value = V>);
     property_reactive!(ArcReadSignal, <V>, V, ArcReadSignal<V>: Get<Value = V>);
     property_reactive!(ArcMemo, <V>, V, ArcMemo<V>: Get<Value = V>);
@@ -186,7 +175,6 @@ mod stable {
 #[cfg(feature = "reactive_stores")]
 mod reactive_stores {
     use crate::html::property::IntoProperty;
-    #[allow(deprecated)]
     use reactive_graph::{effect::RenderEffect, owner::Storage, traits::Get};
     use reactive_stores::{
         ArcField, ArcStore, AtIndex, AtKeyed, DerefedField, Field,

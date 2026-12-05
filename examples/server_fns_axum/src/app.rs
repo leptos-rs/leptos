@@ -20,7 +20,7 @@ use std::sync::{
     atomic::{AtomicU8, Ordering},
     Mutex,
 };
-use strum::{Display, EnumString};
+use strum::Display;
 use wasm_bindgen::JsCast;
 use web_sys::{FormData, HtmlFormElement, SubmitEvent};
 
@@ -670,14 +670,8 @@ pub fn FileWatcher() -> impl IntoView {
     }
 }
 
-/// The `ServerFnError` type is generic over a custom error type, which defaults to `NoCustomError`
-/// for backwards compatibility and to support the most common use case.
-///
-/// A custom error type should implement `FromStr` and `Display`, which allows it to be converted
-/// into and from a string easily to be sent over the network. It does *not* need to implement
-/// `Serialize` and `Deserialize`, although these can be used to generate the `FromStr`/`Display`
-/// implementations if you'd like. However, it's much lighter weight to use something like `strum`
-/// simply to generate those trait implementations.
+/// Server functions can return any error type that implements `FromServerFnError`. This lets you
+/// match on your own error variants on the client, and choose how the error is encoded.
 #[server]
 pub async fn ascii_uppercase(text: String) -> Result<String, MyErrors> {
     other_error()?;
@@ -700,20 +694,21 @@ pub fn ascii_uppercase_inner(text: String) -> Result<String, InvalidArgument> {
     }
 }
 
+/// If you don't need to preserve the error's type, you can use `ServerFnError`. Any type that
+/// implements `std::error::Error` can be converted into it with `?`, which keeps only its message.
 #[server]
 pub async fn ascii_uppercase_classic(
     text: String,
-) -> Result<String, ServerFnError<InvalidArgument>> {
+) -> Result<String, ServerFnError> {
     Ok(ascii_uppercase_inner(text)?)
 }
 
-// The EnumString and Display derive macros are provided by strum
+// The Display derive macro is provided by strum
 #[derive(
     thiserror::Error,
     Debug,
     Clone,
     Display,
-    EnumString,
     Serialize,
     Deserialize,
     rkyv::Archive,

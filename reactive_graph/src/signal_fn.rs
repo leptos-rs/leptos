@@ -1,5 +1,3 @@
-#[allow(deprecated)]
-use crate::wrappers::read::{MaybeProp, MaybeSignal};
 use crate::{
     computed::{ArcMemo, Memo},
     owner::Storage,
@@ -8,7 +6,7 @@ use crate::{
         WriteSignal,
     },
     wrappers::{
-        read::{ArcSignal, Signal, SignalTypes},
+        read::{ArcSignal, MaybeProp, Signal, SignalTypes},
         write::SignalSetter,
     },
 };
@@ -180,7 +178,6 @@ macro_rules! impl_readable_deref_arena {
 macro_rules! impl_readable_deref_arena_signal_types {
     ($($ty:ident),*) => {
         $(
-            #[allow(deprecated)]
             impl<T: Clone + 'static, S: Storage<T> + Storage<Option<T>> + Storage<SignalTypes<Option<T>, S>> + 'static> std::ops::Deref
                 for $ty<T, S>
             where
@@ -194,7 +191,6 @@ macro_rules! impl_readable_deref_arena_signal_types {
                 }
             }
 
-            #[allow(deprecated)]
             impl<T: Clone + 'static, S: Storage<T> + Storage<Option<T>> + Storage<SignalTypes<Option<T>, S>> + 'static> readable_deref_impl::ReadableDerefImpl
                 for $ty<T, S>
             where
@@ -202,7 +198,6 @@ macro_rules! impl_readable_deref_arena_signal_types {
             {
             }
 
-            #[allow(deprecated)]
             impl<T: Clone + 'static, S: Storage<T> + Storage<Option<T>> + Storage<SignalTypes<Option<T>, S>> + 'static> crate::signal_or_fn::SignalOrFn
                 for $ty<T, S>
             where
@@ -220,14 +215,8 @@ macro_rules! impl_readable_deref_arena_signal_types {
 
 impl_readable_deref_arc![ArcReadSignal, ArcRwSignal];
 impl_readable_deref_arena![ReadSignal, RwSignal, Memo];
-impl_readable_deref_arena_signal_types![
-    Signal,
-    ArcSignal,
-    ArcMemo,
-    MaybeSignal
-];
+impl_readable_deref_arena_signal_types![Signal, ArcSignal, ArcMemo];
 
-#[allow(deprecated)]
 impl<
     T: Clone + 'static,
     S: Storage<T>
@@ -245,7 +234,6 @@ where
     }
 }
 
-#[allow(deprecated)]
 impl<
     T: Clone + 'static,
     S: Storage<T>
@@ -258,7 +246,6 @@ where
 {
 }
 
-#[allow(deprecated)]
 impl<T, S> crate::signal_or_fn::SignalOrFn for MaybeProp<T, S>
 where
     T: Clone + 'static,

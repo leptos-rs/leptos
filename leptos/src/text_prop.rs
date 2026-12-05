@@ -60,7 +60,7 @@ where
     T: Into<Oco<'static, str>>,
 {
     fn from(s: T) -> Self {
-        Self(Some(MaybeSignal::from(Some(s.into().into()))))
+        Self(Some(Signal::stored(Some(s.into().into()))))
     }
 }*/
 
@@ -96,7 +96,6 @@ impl IntoAttributeValue for TextProp {
 macro_rules! textprop_reactive {
     ($name:ident, <$($gen:ident),*>, $v:ty, $( $where_clause:tt )*) =>
     {
-        #[allow(deprecated)]
         impl<$($gen),*> From<$name<$($gen),*>> for TextProp
         where
             $v: Into<Oco<'static, str>>  + Clone + Send + Sync + 'static,
@@ -113,8 +112,6 @@ macro_rules! textprop_reactive {
 mod stable {
     use super::TextProp;
     use oco_ref::Oco;
-    #[allow(deprecated)]
-    use reactive_graph::wrappers::read::MaybeSignal;
     use reactive_graph::{
         computed::{ArcMemo, Memo},
         owner::Storage,
@@ -153,14 +150,6 @@ mod stable {
         <V, S>,
         V,
         Signal<V, S>: Get<Value = V>,
-        S: Storage<V> + Storage<Option<V>>,
-        S: Send + Sync + 'static,
-    );
-    textprop_reactive!(
-        MaybeSignal,
-        <V, S>,
-        V,
-        MaybeSignal<V, S>: Get<Value = V>,
         S: Storage<V> + Storage<Option<V>>,
         S: Send + Sync + 'static,
     );

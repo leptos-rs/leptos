@@ -19,33 +19,6 @@ use std::{
 use tachys::dom::window;
 use wasm_bindgen::{JsCast, closure::Closure};
 
-/// See [`query_signal`].
-#[track_caller]
-#[deprecated = "This has been renamed to `query_signal` to match Rust naming \
-                conventions."]
-pub fn create_query_signal<T>(
-    key: impl Into<Oco<'static, str>>,
-) -> (Memo<Option<T>>, SignalSetter<Option<T>>)
-where
-    T: FromStr + ToString + PartialEq + Send + Sync,
-{
-    query_signal(key)
-}
-
-/// See [`query_signal_with_options`].
-#[track_caller]
-#[deprecated = "This has been renamed to `query_signal_with_options` to mtch \
-                Rust naming conventions."]
-pub fn create_query_signal_with_options<T>(
-    key: impl Into<Oco<'static, str>>,
-    nav_options: NavigateOptions,
-) -> (Memo<Option<T>>, SignalSetter<Option<T>>)
-where
-    T: FromStr + ToString + PartialEq + Send + Sync,
-{
-    query_signal_with_options(key, nav_options)
-}
-
 /// Constructs a signal synchronized with a specific URL query parameter.
 ///
 /// The function creates a bidirectional sync mechanism between the state encapsulated in a signal and a URL query parameter.
