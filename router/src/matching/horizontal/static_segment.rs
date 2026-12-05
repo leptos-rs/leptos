@@ -153,7 +153,7 @@ impl<T: AsPath> PossibleRouteMatch for StaticSegment<T> {
 #[cfg(test)]
 mod tests {
     use super::{PossibleRouteMatch, StaticSegment};
-    use crate::AsPath;
+    use crate::{AsPath, ParamSegment};
 
     #[derive(Debug, Clone)]
     enum Paths {
@@ -375,5 +375,69 @@ mod tests {
         let m = def.test("/lang").expect("root segment should pass through");
         assert_eq!(m.matched(), "/");
         assert_eq!(m.remaining(), "/lang");
+    }
+
+    #[test]
+    fn root_segment_before_static_segment_in_tuple() {
+        let def = (StaticSegment("/"), StaticSegment("a"));
+        let matched = def.test("/a").expect("couldn't match route");
+        assert_eq!(matched.matched(), "/a");
+        assert_eq!(matched.remaining(), "");
+        assert!(matched.params().is_empty());
+    }
+
+    #[test]
+    fn root_segment_before_static_segment_keeps_longer_path_remaining() {
+        let def = (StaticSegment("/"), StaticSegment("a"));
+
+        let matched = def.test("/a/b").expect("couldn't match route");
+        assert_eq!(matched.matched(), "/a");
+        assert_eq!(matched.remaining(), "/b");
+
+        let matched = def.test("/a/").expect("couldn't match route");
+        assert_eq!(matched.matched(), "/a");
+        assert_eq!(matched.remaining(), "/");
+    }
+
+    #[test]
+    fn root_segment_before_param_in_tuple() {
+        let def = (StaticSegment("/"), ParamSegment("id"));
+        let matched = def.test("/42").expect("couldn't match route");
+        assert_eq!(matched.matched(), "/42");
+        assert_eq!(matched.remaining(), "");
+        let params = matched.params();
+        assert_eq!(params[0], ("id".into(), "42".into()));
+    }
+
+    #[test]
+    fn root_segment_in_nested_tuples() {
+        let def = (
+            (StaticSegment("/"), StaticSegment("a")),
+            (StaticSegment("b"),),
+        );
+        let matched = def.test("/a/b").expect("couldn't match route");
+        assert_eq!(matched.matched(), "/a/b");
+        assert_eq!(matched.remaining(), "");
+    }
+
+    #[test]
+    fn root_segments_in_tuple_match_root_path() {
+        let def = (StaticSegment("/"), StaticSegment("/"));
+        let matched = def.test("/").expect("couldn't match route");
+        assert_eq!(matched.matched(), "/");
+        assert_eq!(matched.remaining(), "/");
+    }
+
+    #[test]
+    fn trailing_root_segment_keeps_slash_in_match() {
+        let def = (StaticSegment("foo"), StaticSegment("/"));
+
+        let matched = def.test("/foo/").expect("couldn't match route");
+        assert_eq!(matched.matched(), "/foo/");
+        assert_eq!(matched.remaining(), "/");
+
+        let matched = def.test("/foo/bar").expect("couldn't match route");
+        assert_eq!(matched.matched(), "/foo/");
+        assert_eq!(matched.remaining(), "/bar");
     }
 }
