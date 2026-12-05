@@ -97,6 +97,21 @@ impl RequestUrl {
             hash: Default::default(),
         }
     }
+
+    /// Parses only the path and query of the request URL, for a request URL
+    /// that [`parse`](Self::parse) rejects because of its scheme or authority
+    /// (for example a `Host` header that is not a valid host). The origin is
+    /// left empty, as for a relative request URL, and a request URL without
+    /// a path is the root.
+    #[cfg(feature = "ssr")]
+    pub(crate) fn parse_path_and_query(&self) -> Url {
+        let path_and_query = self
+            .0
+            .split_once("://")
+            .and_then(|(_, rest)| rest.find(['/', '?']).map(|at| &rest[at..]))
+            .unwrap_or_default();
+        Self::new(path_and_query).parse_relative()
+    }
 }
 
 #[cfg(test)]
@@ -198,6 +213,53 @@ mod tests {
             .parse()
             .unwrap();
         assert_eq!(url.origin(), "http://127.0.0.1:3000");
+        assert_eq!(url.path(), "//evil.com/foo");
+    }
+
+    #[cfg(feature = "ssr")]
+    #[test]
+    pub fn should_reject_an_invalid_authority() {
+        assert!(RequestUrl::new("http://[/").parse().is_err());
+        assert!(RequestUrl::new("http://a b/about").parse().is_err());
+    }
+
+    #[cfg(feature = "ssr")]
+    #[test]
+    pub fn path_and_query_skips_an_invalid_authority() {
+        let url = RequestUrl::new("http://[/").parse_path_and_query();
+        assert_eq!(url.origin(), "");
+        assert_eq!(url.path(), "/");
+        assert_eq!(url.search(), "");
+
+        let url =
+            RequestUrl::new("http://a b/about?x=1").parse_path_and_query();
+        assert_eq!(url.origin(), "");
+        assert_eq!(url.path(), "/about");
+        assert_eq!(url.search(), "x=1");
+        assert_eq!(url.search_params().get("x").unwrap(), "1");
+    }
+
+    #[cfg(feature = "ssr")]
+    #[test]
+    pub fn path_and_query_defaults_to_the_root() {
+        let url = RequestUrl::new("http://a b?x=1").parse_path_and_query();
+        assert_eq!(url.path(), "/");
+        assert_eq!(url.search(), "x=1");
+
+        for request_url in ["http://a b", "http://[", "http:"] {
+            let url = RequestUrl::new(request_url).parse_path_and_query();
+            assert_eq!(url.origin(), "");
+            assert_eq!(url.path(), "/");
+            assert_eq!(url.search(), "");
+        }
+    }
+
+    #[cfg(feature = "ssr")]
+    #[test]
+    pub fn path_and_query_keeps_protocol_relative_path_literal() {
+        let url =
+            RequestUrl::new("http://a b//evil.com/foo").parse_path_and_query();
+        assert_eq!(url.origin(), "");
         assert_eq!(url.path(), "//evil.com/foo");
     }
 }

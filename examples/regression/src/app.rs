@@ -5,7 +5,8 @@ use crate::{
     issue_4908::Routes4908, issue_4968::Routes4968, issue_4971::Routes4971,
     issue_4980::Routes4980, issue_4985::Routes4985, issue_4991::Routes4991,
     issue_4992::Routes4992, issue_5000::Routes5000, pr_4015::Routes4015,
-    pr_4091::Routes4091, pr_5031::Routes5031, pr_5036::Routes5036,
+    pr_4091::Routes4091, pr_5030::Routes5030, pr_5031::Routes5031, 
+    pr_5036::Routes5036,
 };
 use leptos::prelude::*;
 use leptos_meta::{MetaTags, *};
@@ -63,6 +64,7 @@ pub fn App() -> impl IntoView {
                     <Routes4991/>
                     <Routes4992/>
                     <Routes5000/>
+                    <Routes5030/>
                     <Routes5031/>
                     <Routes5036/>
                 </Routes>
@@ -104,6 +106,7 @@ fn HomePage() -> impl IntoView {
                 <li><a href="/4991/x%2541/tags/a%252Bb">"4991"</a></li>
                 <li><a href="/4992">"4992"</a></li>
                 <li><a href="/5000">"5000"</a></li>
+                <li><a href="/5030/fallback">"5030"</a></li>
                 <li><a href="/5031">"5031"</a></li>
                 <li><a href="/5036">"5036"</a></li>
             </ul>

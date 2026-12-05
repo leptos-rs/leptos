@@ -66,8 +66,14 @@ macro_rules! tuples {
                                 },
                                 Some(v) => v,
                             };
+                            // a pass-through segment (`StaticSegment("/")`)
+                            // reports a match but leaves its input unconsumed,
+                            // so the matched lengths cannot be summed
+                            matched_len = matched_len.max(
+                                path.len().saturating_sub(r.len())
+                                    + matched.len(),
+                            );
                             r = remaining;
-                            matched_len += matched.len();
                             p.extend(params);
                         }
                     )*

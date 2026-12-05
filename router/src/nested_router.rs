@@ -114,7 +114,11 @@ where
         let view = EitherOf3::A(()).build();
         let view = Rc::new(RefCell::new(view));
         let matched_view = match new_match {
-            None => EitherOf3::B(fallback()),
+            None => {
+                // the fallback may navigate, which writes the URL signal
+                drop(url);
+                EitherOf3::B(fallback())
+            }
             Some(route) => {
                 route.build_nested_route(
                     &url,
@@ -481,7 +485,11 @@ where
         // start with an empty view because we'll be loading routes async
         let view = Rc::new(RefCell::new(
             match new_match {
-                None => EitherOf3::B(fallback()),
+                None => {
+                    // the fallback may navigate, which writes the URL signal
+                    drop(url);
+                    EitherOf3::B(fallback())
+                }
                 Some(route) => {
                     route.build_nested_route(
                         &url,
@@ -537,7 +545,11 @@ where
         // start with an empty view because we'll be loading routes async
         let view = Rc::new(RefCell::new(
             match new_match {
-                None => EitherOf3::B(fallback()),
+                None => {
+                    // the fallback may navigate, which writes the URL signal
+                    drop(url);
+                    EitherOf3::B(fallback())
+                }
                 Some(route) => {
                     route.build_nested_route(
                         &url,
