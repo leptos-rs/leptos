@@ -4,7 +4,7 @@ use crate::{
     navigate::NavigateOptions,
     params::{Params, ParamsError, ParamsMap},
 };
-use leptos::{leptos_dom::helpers::request_animation_frame, oco::Oco};
+use leptos::oco::Oco;
 use reactive_graph::{
     computed::{ArcMemo, Memo},
     owner::{expect_context, use_context},
@@ -14,8 +14,10 @@ use reactive_graph::{
 };
 use std::{
     str::FromStr,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{Arc, atomic::Ordering},
 };
+use tachys::dom::window;
+use wasm_bindgen::{JsCast, closure::Closure};
 
 /// See [`query_signal`].
 #[track_caller]
@@ -101,14 +103,19 @@ pub fn query_signal_with_options<T>(
 where
     T: FromStr + ToString + PartialEq + Send + Sync,
 {
-    static IS_NAVIGATING: AtomicBool = AtomicBool::new(false);
-
     let mut key: Oco<'static, str> = key.into();
     let query_map = use_query_map();
     let navigate = use_navigate();
+    // the URL below is built from `location.pathname`, which has the base
+    let nav_options = NavigateOptions {
+        resolve: false,
+        ..nav_options
+    };
     let location = use_location();
     let RouterContext {
-        query_mutations, ..
+        query_mutations,
+        query_navigation_scheduled,
+        ..
     } = expect_context();
 
     let get = Memo::new({
@@ -129,16 +136,25 @@ where
             .write_value()
             .push((key.clone(), value.as_ref().map(ToString::to_string)));
 
-        if !IS_NAVIGATING.load(Ordering::Relaxed) {
-            IS_NAVIGATING.store(true, Ordering::Relaxed);
-            _ = request_animation_frame({
-                let navigate = navigate.clone();
-                let nav_options = nav_options.clone();
-                move || {
-                    navigate(&new_url, nav_options.clone());
-                    IS_NAVIGATING.store(false, Ordering::Relaxed)
-                }
+        if !query_navigation_scheduled.swap(true, Ordering::Relaxed) {
+            let scheduled = Arc::clone(&query_navigation_scheduled);
+            let navigate = navigate.clone();
+            let nav_options = nav_options.clone();
+            // `request_animation_frame` would cancel the frame together with
+            // the reactive scope that called the setter
+            let frame = Closure::once_into_js(move || {
+                scheduled.store(false, Ordering::Relaxed);
+                navigate(&new_url, nav_options);
             });
+            if let Err(e) =
+                window().request_animation_frame(frame.unchecked_ref())
+            {
+                query_navigation_scheduled.store(false, Ordering::Relaxed);
+                leptos::logging::error!(
+                    "Failed to schedule the navigation of a query signal: \
+                     {e:?}"
+                );
+            }
         }
     });
 

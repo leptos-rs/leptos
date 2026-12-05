@@ -72,6 +72,15 @@ async fn i_go_back(world: &mut AppWorld) -> Result<()> {
     Ok(())
 }
 
+#[given(regex = "^I press the forward button$")]
+#[when(regex = "^I press the forward button$")]
+async fn i_go_forward(world: &mut AppWorld) -> Result<()> {
+    let client = &world.client;
+    client.forward().await?;
+
+    Ok(())
+}
+
 #[when(regex = r"^I wait (\d+)ms$")]
 async fn i_wait_ms(_world: &mut AppWorld, ms: u64) -> Result<()> {
     tokio::time::sleep(std::time::Duration::from_millis(ms)).await;

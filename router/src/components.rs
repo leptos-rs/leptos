@@ -119,6 +119,7 @@ where
         set_is_routing,
         query_mutations: Default::default(),
         location_provider,
+        query_navigation_scheduled: Default::default(),
     });
 
     let children = children.into_inner();
@@ -135,6 +136,7 @@ pub(crate) struct RouterContext {
     pub query_mutations:
         ArcStoredValue<Vec<(Oco<'static, str>, Option<String>)>>,
     pub location_provider: Option<BrowserUrl>,
+    pub query_navigation_scheduled: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl RouterContext {
