@@ -1,4 +1,7 @@
-use reactive_graph::traits::GetUntracked;
+use reactive_graph::{
+    computed::ArcMemo,
+    traits::{Get, GetUntracked, Set},
+};
 use reactive_stores::{ArcStore, Patch, Store};
 
 #[derive(Store, Patch)]
@@ -151,4 +154,38 @@ fn parent_patch_reaches_inner_rows_when_segments_and_indices_differ() {
     });
 
     assert_eq!(survivor.get_untracked(), "new");
+}
+
+// https://github.com/leptos-rs/leptos/issues/5044
+fn patch_nested_list_of_added_row(add: impl FnOnce(&ArcStore<Book>, Book)) {
+    let store = ArcStore::new(Book { pages: vec![] });
+    // as a `<For>` would
+    assert_eq!(store.clone().pages().into_iter().count(), 0);
+    add(
+        &store,
+        Book {
+            pages: vec![page("added", vec![])],
+        },
+    );
+    let lines = store.clone().pages().at_key("added".into()).lines();
+    let count = ArcMemo::new({
+        let lines = lines.clone();
+        move |_| lines.clone().into_iter().count()
+    });
+    assert_eq!(count.get(), 0);
+
+    lines.patch(vec![line(7, "new")]);
+
+    assert_eq!(count.get(), 1);
+    assert_eq!(lines.at_key(7).text().get_untracked(), "new");
+}
+
+#[test]
+fn keyed_patch_reaches_the_nested_list_of_a_row_added_by_set() {
+    patch_nested_list_of_added_row(|store, book| store.set(book));
+}
+
+#[test]
+fn keyed_patch_reaches_the_nested_list_of_a_row_added_by_patch() {
+    patch_nested_list_of_added_row(|store, book| store.patch(book));
 }
