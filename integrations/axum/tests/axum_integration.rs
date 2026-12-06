@@ -109,7 +109,7 @@ async fn error_handler_service_fallback() -> anyhow::Result<()> {
     let res = service.get("/pkg/service_mode.wasm")?.send().await?;
     assert_eq!(res.status(), StatusCode::OK);
     assert_ne!(res.content_length(), Some(0));
-    // this composed service falback setup is similar to the basic non-service fallback setup.
+    // this composed service fallback setup is similar to the basic non-service fallback setup.
     let res = service.get("/pkg/no_such_path")?.send().await?;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
     assert_ne!(res.content_length(), Some(0));
@@ -168,7 +168,7 @@ async fn route_site_pkg_dir_method() -> anyhow::Result<()> {
             .await?
             .contains("<title>Error from fallback</title>")
     );
-    // gven the lack of a more generic fallback service, those other paths will not get a shell
+    // given the lack of a more generic fallback service, those other paths will not get a shell
     let res = service.get("/no_such_path_elsewhere")?.send().await?;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
     assert_eq!(res.content_length(), Some(0));

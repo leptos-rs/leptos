@@ -942,7 +942,7 @@ macro_rules! either {
     };
 }
 
-/// Convenience macro for refering to `Either` types by listing their variants.
+/// Convenience macro for referring to `Either` types by listing their variants.
 ///
 /// # Example
 ///
