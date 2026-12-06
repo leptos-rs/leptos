@@ -767,10 +767,9 @@ impl PatchModel {
                                     let segment = keys
                                         .with_existing_field_keys(
                                             &new_path,
-                                            |keys| keys.get(key),
+                                            |keys| keys.slot(key),
                                         )
-                                        .flatten()
-                                        .map(|(_, idx)| idx)?;
+                                        .flatten()?;
                                     let mut path = new_path.clone();
                                     path.push(segment);
                                     Some(path)

@@ -40,7 +40,7 @@ where
     type Value = T::Value;
 
     fn patch(&self, new: Self::Value) {
-        let path = self.path_unkeyed().into_iter().collect::<StorePath>();
+        let path = self.path().into_iter().collect::<StorePath>();
         let keys = self.keys();
 
         let mut notifications = PatchNotifications::default();
@@ -73,7 +73,7 @@ where
     /// It is used in the same way as the [`Patch`] trait, but uses a keyed data diff for
     /// data structures that implement [`PatchFieldKeyed`].
     pub fn patch(&self, new: T) {
-        let path = self.path_unkeyed().into_iter().collect::<StorePath>();
+        let path = self.path().into_iter().collect::<StorePath>();
         let keys = self.keys();
 
         let mut notifications = PatchNotifications::default();
@@ -136,8 +136,7 @@ impl PatchNotifications {
     {
         match kind {
             PatchNotification::Value => {
-                self.values
-                    .extend(field.triggers_for_path_unkeyed(path.to_owned()));
+                self.values.extend(field.triggers_for_path(path.to_owned()));
             }
             PatchNotification::Structure => {
                 // Only notify `children` (not `this`) at the collection path, so that
@@ -145,11 +144,11 @@ impl PatchNotifications {
                 // are not spuriously notified when only the collection order has changed.
                 let mut path = path.to_owned();
                 self.collections
-                    .push(field.get_trigger_unkeyed(path.clone()).children);
+                    .push(field.get_trigger(path.clone()).children);
                 while !path.is_empty() {
                     path.pop();
                     self.collection_ancestors
-                        .push(field.get_trigger_unkeyed(path.clone()).children);
+                        .push(field.get_trigger(path.clone()).children);
                 }
             }
         }
@@ -445,6 +444,10 @@ where
 
                     // not found in old map, list has changed and will trigger
                     has_changed = true;
+
+                    if let Some(path) = path_at_key(&key) {
+                        notify(&path, PatchNotification::Value);
+                    }
                 }
                 // found in old map
                 Some((old_idx, old_value)) => {
@@ -540,6 +543,10 @@ where
 
                     // not found in old map, list has changed and will trigger
                     has_changed = true;
+
+                    if let Some(path) = path_at_key(&key) {
+                        notify(&path, PatchNotification::Value);
+                    }
                 }
                 // found in old map
                 Some(mut old_value) => {
@@ -632,6 +639,10 @@ where
 
                     // not found in old map, list has changed and will trigger
                     has_changed = true;
+
+                    if let Some(path) = path_at_key(&key) {
+                        notify(&path, PatchNotification::Value);
+                    }
                 }
                 // found in old map
                 Some(mut old_value) => {

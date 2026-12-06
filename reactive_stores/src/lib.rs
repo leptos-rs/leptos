@@ -325,11 +325,11 @@ impl TriggerMap {
     }
 }
 
-/// Manages the keys for a keyed field, including the ability to remove and reuse keys.
+/// Manages the keys for a keyed field.
 pub struct FieldKeys<K> {
-    spare_keys: Vec<StorePathSegment>,
     current_key: usize,
     keys: FxHashMap<K, (StorePathSegment, usize)>,
+    absent: FxHashMap<K, StorePathSegment>,
 }
 
 impl<K> FieldKeys<K>
@@ -348,9 +348,9 @@ where
         }
 
         Self {
-            spare_keys: Vec::new(),
             current_key: keys.len().saturating_sub(1),
             keys,
+            absent: Default::default(),
         }
     }
 }
@@ -371,11 +371,28 @@ where
         self.keys.get(key).copied()
     }
 
+    #[doc(hidden)]
+    pub fn slot(&self, key: &K) -> Option<StorePathSegment> {
+        self.keys
+            .get(key)
+            .map(|(segment, _)| *segment)
+            .or_else(|| self.absent.get(key).copied())
+    }
+
+    pub(crate) fn slot_or_insert(&mut self, key: K) -> StorePathSegment {
+        match self.slot(&key) {
+            Some(segment) => segment,
+            None => {
+                let segment = self.next_key();
+                self.absent.insert(key, segment);
+                segment
+            }
+        }
+    }
+
     fn next_key(&mut self) -> StorePathSegment {
-        self.spare_keys.pop().unwrap_or_else(|| {
-            self.current_key += 1;
-            self.current_key.into()
-        })
+        self.current_key += 1;
+        self.current_key.into()
     }
 
     fn update(
@@ -390,26 +407,26 @@ where
 
         let mut index_keys = Vec::with_capacity(new_keys.len());
 
-        // remove old keys and recycle the slots
-        self.keys.retain(|key, old_entry| match new_keys.get(key) {
-            Some(idx) => {
-                old_entry.1 = *idx;
-                true
-            }
-            None => {
-                self.spare_keys.push(old_entry.0);
-                false
-            }
-        });
+        // keep slots for keys that have been removed, in case they're reused
+        for (key, (segment, _)) in
+            self.keys.extract_if(|key, _| !new_keys.contains_key(key))
+        {
+            self.absent.insert(key, segment);
+        }
 
-        // add new keys
         for (key, idx) in new_keys {
-            match self.keys.get(&key) {
-                Some((segment, idx)) => index_keys.push((*idx, *segment)),
+            match self.keys.get_mut(&key) {
+                Some((segment, old_idx)) => {
+                    *old_idx = idx;
+                    index_keys.push((idx, *segment));
+                }
                 None => {
-                    let path = self.next_key();
-                    self.keys.insert(key, (path, idx));
-                    index_keys.push((idx, path));
+                    let segment = self
+                        .absent
+                        .remove(&key)
+                        .unwrap_or_else(|| self.next_key());
+                    self.keys.insert(key, (segment, idx));
+                    index_keys.push((idx, segment));
                 }
             }
         }
@@ -421,9 +438,9 @@ where
 impl<K> Default for FieldKeys<K> {
     fn default() -> Self {
         Self {
-            spare_keys: Default::default(),
             current_key: Default::default(),
             keys: Default::default(),
+            absent: Default::default(),
         }
     }
 }

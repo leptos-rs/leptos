@@ -291,16 +291,10 @@ where
         base_path: &StorePath,
         key: &K,
     ) -> Option<StorePath> {
-        let keys = self.keys();
-        let keys = keys.as_ref()?;
+        let keys = self.keys()?;
         let segment = keys
-            .with_field_keys(
-                base_path.clone(),
-                |keys| (keys.get(key), vec![]),
-                || self.latest_keys(),
-            )
-            .flatten()
-            .map(|(_, idx)| idx)?;
+            .with_existing_field_keys(base_path, |keys| keys.slot(key))
+            .flatten()?;
         let mut path = base_path.clone();
         path.push(segment);
         Some(path)
@@ -691,14 +685,12 @@ where
             .inner
             .keys()
             .expect("using keys on a store with no keys");
-        let this = keys
-            .with_field_keys(
-                inner.clone(),
-                |keys| (keys.get(&self.key), vec![]),
-                || self.inner.latest_keys(),
-            )
-            .flatten()
-            .map(|(path, _)| path);
+
+        let this = keys.with_field_keys(
+            inner.clone(),
+            |keys| (keys.slot_or_insert(self.key.clone()), vec![]),
+            || self.inner.latest_keys(),
+        );
         inner.into_iter().chain(this)
     }
 
