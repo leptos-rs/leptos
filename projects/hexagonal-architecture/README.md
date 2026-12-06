@@ -2,8 +2,8 @@
 
 This Blog Post / Github Repository is about applying principles of hexagonal design
     - Isolating Business Logic from Sub Domains
-    - Decoupling design to improve flexibility and testablity
-    - Applying the principles hierachically so that sub domains which talk to external services also implement also implement hexagonal architecture
+    - Decoupling design to improve flexibility and testability
+    - Applying the principles hierarchically so that sub domains which talk to external services also implement also implement hexagonal architecture
 
 
 There are specific constraints that guide our design decisions
