@@ -571,6 +571,20 @@ impl KeyMap {
         self.0.read().or_poisoned().contains_key(key)
     }
 
+    /// The paths of the keyed fields at or below `prefix`, outermost first.
+    fn keyed_paths_under(&self, prefix: &StorePath) -> Vec<StorePath> {
+        let mut paths: Vec<StorePath> = self
+            .0
+            .read()
+            .or_poisoned()
+            .keys()
+            .filter(|path| path.starts_with(prefix))
+            .cloned()
+            .collect();
+        paths.sort_by_key(StorePath::len);
+        paths
+    }
+
     fn get_key_for_index(
         &self,
         key: &(StorePath, usize),

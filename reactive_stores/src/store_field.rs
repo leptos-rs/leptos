@@ -67,8 +67,15 @@ pub trait StoreField: Sized {
     fn keys(&self) -> Option<KeyMap>;
 
     /// Returns triggers for this field, and all parent fields.
+    ///
+    /// A write may remove keyed rows below this field, so the `children` of
+    /// those keyed fields come first: what iterates them drops the removed
+    /// rows before the rows' readers run.
     fn triggers_for_current_path(&self) -> Vec<ArcTrigger> {
-        self.triggers_for_path(self.path().into_iter().collect())
+        let path: StorePath = self.path().into_iter().collect();
+        let mut triggers = keyed_children(self, &path);
+        triggers.extend(self.triggers_for_path(path));
+        triggers
     }
 
     /// Returns triggers for the field at the given path, and all parent fields
@@ -127,7 +134,7 @@ where
 {
     type Value = T;
     type Reader = Plain<T>;
-    type Writer = WriteGuard<ArcTrigger, UntrackedWriteGuard<T>>;
+    type Writer = WriteGuard<Vec<ArcTrigger>, UntrackedWriteGuard<T>>;
 
     #[track_caller]
     fn get_trigger(&self, path: StorePath) -> StoreFieldTrigger {
@@ -183,7 +190,10 @@ where
     fn writer(&self) -> Option<Self::Writer> {
         let trigger = self.get_trigger(Default::default());
         let guard = UntrackedWriteGuard::try_new(Arc::clone(&self.value))?;
-        Some(WriteGuard::new(trigger.children, guard))
+        // see `triggers_for_current_path`
+        let mut triggers = keyed_children(self, &StorePath::default());
+        triggers.push(trigger.children);
+        Some(WriteGuard::new(triggers, guard))
     }
 
     #[track_caller]
@@ -199,7 +209,7 @@ where
 {
     type Value = T;
     type Reader = Plain<T>;
-    type Writer = WriteGuard<ArcTrigger, UntrackedWriteGuard<T>>;
+    type Writer = WriteGuard<Vec<ArcTrigger>, UntrackedWriteGuard<T>>;
 
     #[track_caller]
     fn get_trigger(&self, path: StorePath) -> StoreFieldTrigger {
@@ -247,4 +257,21 @@ where
     fn keys(&self) -> Option<KeyMap> {
         self.inner.try_get_value().and_then(|inner| inner.keys())
     }
+}
+
+/// The `children` triggers of the keyed fields at or below `path`, outermost
+/// first.
+fn keyed_children<F: StoreField>(
+    field: &F,
+    path: &StorePath,
+) -> Vec<ArcTrigger> {
+    field
+        .keys()
+        .map(|keys| {
+            keys.keyed_paths_under(path)
+                .into_iter()
+                .map(|keyed| field.get_trigger(keyed).children)
+                .collect()
+        })
+        .unwrap_or_default()
 }
