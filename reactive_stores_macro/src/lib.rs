@@ -745,7 +745,7 @@ impl PatchModel {
                                     let (#params) = (&mut self.#locator, new.#locator);
                                     #body
                                 };
-                                notify(&new_path);
+                                notify(&new_path, #library_path::PatchNotification::Value);
                             }
                             new_path.replace_last(#idx + 1);
                         }
@@ -767,17 +767,19 @@ impl PatchModel {
                                     let segment = keys
                                         .with_existing_field_keys(
                                             &new_path,
-                                            |keys| keys.get(key),
+                                            |keys| keys.slot(key),
                                         )
-                                        .flatten()
-                                        .map(|(_, idx)| idx)?;
+                                        .flatten()?;
                                     let mut path = new_path.clone();
                                     path.push(segment);
                                     Some(path)
                                 }
                             );
                             if structure_changed {
-                                notify(&new_path);
+                                notify(
+                                    &new_path,
+                                    #library_path::PatchNotification::Structure,
+                                );
                             }
                             new_path.replace_last(#idx + 1);
                         }
@@ -896,7 +898,7 @@ impl PatchModel {
                         // every variant accessor (they track `this` on this path).
                         (this, new) => {
                             *this = new;
-                            notify(path);
+                            notify(path, #library_path::PatchNotification::Value);
                         }
                     }
                 }
@@ -917,7 +919,7 @@ impl PatchModel {
                     &mut self,
                     new: Self,
                     path: &#library_path::StorePath,
-                    notify: &mut dyn FnMut(&#library_path::StorePath),
+                    notify: &mut #library_path::PatchNotify<'_>,
                     keys: Option<&#library_path::KeyMap>,
                 ) {
                     #body
