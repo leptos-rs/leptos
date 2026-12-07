@@ -164,9 +164,65 @@ pub fn spawn_local_scoped(task: impl Future<Output = ()> + 'static) {
     any_spawner::Executor::spawn_local(task);
 }
 
+pin_project_lite::pin_project! {
+    /// Like `ScopedFuture`, but holds the owner weakly, so that a pending
+    /// task does not keep its owner alive.
+    struct WeakScopedFuture<Fut> {
+        owner: WeakOrOwnedOwner,
+        observer: Option<graph::AnySubscriber>,
+        #[pin]
+        fut: Fut,
+    }
+}
+
+enum WeakOrOwnedOwner {
+    Weak(owner::WeakOwner),
+    /// A new root owner, used when the task is spawned outside any owner.
+    Owned(owner::Owner),
+}
+
+impl<Fut> WeakScopedFuture<Fut> {
+    fn new(fut: Fut) -> Self {
+        let owner = match owner::Owner::current() {
+            Some(current) => WeakOrOwnedOwner::Weak(current.downgrade()),
+            None => WeakOrOwnedOwner::Owned(owner::Owner::default()),
+        };
+        let observer = graph::Observer::get();
+        Self {
+            owner,
+            observer,
+            fut,
+        }
+    }
+}
+
+impl<Fut: Future> Future for WeakScopedFuture<Fut> {
+    type Output = Option<Fut::Output>;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        use crate::graph::WithObserver;
+
+        let this = self.project();
+        match this.owner {
+            WeakOrOwnedOwner::Weak(weak) => match weak.upgrade() {
+                Some(owner) => owner.with(|| {
+                    this.observer.with_observer(|| this.fut.poll(cx).map(Some))
+                }),
+                None => std::task::Poll::Ready(None),
+            },
+            WeakOrOwnedOwner::Owned(owner) => owner.with(|| {
+                this.observer.with_observer(|| this.fut.poll(cx).map(Some))
+            }),
+        }
+    }
+}
+
 /// Calls [`Executor::spawn_local`](any_spawner::Executor), but ensures that the task runs under the current reactive [`Owner`](crate::owner::Owner) and observer.
 ///
-/// Cancels the task if the owner is cleaned up.
+/// Cancels the task if the owner is cleaned up or dropped.
 pub fn spawn_local_scoped_with_cancellation(
     task: impl Future<Output = ()> + 'static,
 ) {
@@ -177,7 +233,7 @@ pub fn spawn_local_scoped_with_cancellation(
     on_cleanup(move || abort_handle.abort());
 
     let task = Abortable::new(task, abort_registration);
-    let task = ScopedFuture::new(task);
+    let task = WeakScopedFuture::new(task);
 
     #[cfg(feature = "sandboxed-arenas")]
     let task = owner::Sandboxed::new(task);
@@ -185,4 +241,59 @@ pub fn spawn_local_scoped_with_cancellation(
     any_spawner::Executor::spawn_local(async move {
         _ = task.await;
     });
+}
+
+#[cfg(test)]
+mod spawn_cancellation_tests {
+    use super::spawn_local_scoped_with_cancellation;
+    use crate::owner::{Owner, on_cleanup, provide_context, use_context};
+    use futures::{StreamExt, channel::mpsc};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    #[test]
+    fn dropping_the_owner_of_a_pending_task_runs_its_cleanups() {
+        _ = any_spawner::Executor::init_futures_executor();
+
+        // The sender is kept, so the task stays pending.
+        let (_tx, mut rx) = mpsc::unbounded::<()>();
+        let cleaned_up = Arc::new(AtomicBool::new(false));
+        let owner = Owner::new();
+        owner.with(|| {
+            let cleaned_up = Arc::clone(&cleaned_up);
+            on_cleanup(move || cleaned_up.store(true, Ordering::SeqCst));
+            spawn_local_scoped_with_cancellation(async move {
+                rx.next().await;
+            });
+        });
+
+        any_spawner::Executor::poll_local();
+        assert!(!cleaned_up.load(Ordering::SeqCst));
+        drop(owner);
+        assert!(cleaned_up.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn task_sees_owner_context_after_an_await() {
+        _ = any_spawner::Executor::init_futures_executor();
+
+        let (tx, mut rx) = mpsc::unbounded::<()>();
+        let seen = Arc::new(AtomicBool::new(false));
+        let owner = Owner::new();
+        owner.with(|| {
+            provide_context(42u32);
+            let seen = Arc::clone(&seen);
+            spawn_local_scoped_with_cancellation(async move {
+                rx.next().await;
+                seen.store(use_context::<u32>() == Some(42), Ordering::SeqCst);
+            });
+        });
+
+        any_spawner::Executor::poll_local();
+        tx.unbounded_send(()).unwrap();
+        any_spawner::Executor::poll_local();
+        assert!(seen.load(Ordering::SeqCst));
+    }
 }
