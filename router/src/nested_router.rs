@@ -13,7 +13,8 @@ use either_of::{Either, EitherOf3};
 use futures::{
     FutureExt,
     channel::oneshot,
-    future::{AbortHandle, Abortable, Aborted, join_all},
+    future::{AbortHandle, Abortable, Aborted, Shared, join_all},
+    task::AtomicWaker,
 };
 use leptos::{attr::any_attribute::AnyAttribute, component, oco::Oco};
 use or_poisoned::OrPoisoned;
@@ -31,11 +32,12 @@ use send_wrapper::SendWrapper;
 use std::{
     cell::{Cell, RefCell},
     fmt::Debug,
-    future::Future,
+    future::{Future, poll_fn},
     iter, mem,
     pin::Pin,
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
+    task::Poll,
 };
 use tachys::{
     hydration::Cursor,
@@ -74,7 +76,8 @@ where
     // held to keep the Owner alive until the router is dropped
     #[allow(unused)]
     outer_owner: Owner,
-    navigated: Rc<Cell<bool>>,
+    // how many navigations have occurred
+    navigation: Rc<Cell<u64>>,
 }
 
 impl<Loc, Defs, FalFn, Fal> Render for NestedRoutesView<Loc, Defs, FalFn>
@@ -128,11 +131,11 @@ where
             }
         };
 
-        let navigated = Rc::new(Cell::new(false));
+        let navigation = Rc::new(Cell::new(0));
         Executor::spawn_local({
             let view = Rc::clone(&view);
             let loaders = mem::take(&mut loaders);
-            let navigated = Rc::clone(&navigated);
+            let navigation = Rc::clone(&navigation);
             // set once an outlet renders the view that its preload installed
             let rendered = outlets
                 .iter()
@@ -149,7 +152,7 @@ where
                 }));
                 // a navigation that started in the meantime has rendered the
                 // outlets it shows (or the fallback) itself
-                if !navigated.get() {
+                if navigation.get() == 0 {
                     matched_view.rebuild(&mut *view.borrow_mut());
                 }
             })
@@ -161,7 +164,7 @@ where
             outlets,
             view,
             outer_owner,
-            navigated,
+            navigation,
         }
     }
 
@@ -184,7 +187,8 @@ where
         let new_match = self.routes.match_route(url_snapshot.path());
 
         *state.current_url.write_untracked() = url_snapshot;
-        state.navigated.set(true);
+        let navigation_id = state.navigation.get() + 1;
+        state.navigation.set(navigation_id);
 
         match new_match {
             None => {
@@ -194,6 +198,11 @@ where
                     outlet.abort_preload();
                 }
                 state.outlets.clear();
+                // the fallback is shown at once; an earlier navigation that is
+                // still loading will not clear it
+                if let Some(set_is_routing) = self.set_is_routing {
+                    set_is_routing.set(false);
+                }
                 if let Some(loc) = self.location {
                     loc.ready_to_complete();
                 }
@@ -251,8 +260,13 @@ where
                     }
                 });
 
+                let navigation = Rc::clone(&state.navigation);
                 Executor::spawn_local(async move {
                     join_all(full_loaders).await;
+                    // a later navigation owns is_routing and the location
+                    if navigation.get() != navigation_id {
+                        return;
+                    }
                     if let Some(set_is_routing) = self.set_is_routing {
                         set_is_routing.set(false);
                     }
@@ -517,7 +531,7 @@ where
             outlets,
             view,
             outer_owner,
-            navigated: Default::default(),
+            navigation: Default::default(),
         }
     }
 
@@ -575,7 +589,7 @@ where
             outlets,
             view,
             outer_owner,
-            navigated: Default::default(),
+            navigation: Default::default(),
         }
     }
 
@@ -598,6 +612,8 @@ pub(crate) struct RouteContext {
     preload_owner: Owner,
     child: ChildRoute,
     preload_abort: Arc<Mutex<Option<AbortHandle>>>,
+    renderers: Arc<Renderers>,
+    chosen: Arc<Mutex<Shared<oneshot::Receiver<()>>>>,
 }
 
 #[derive(Clone)]
@@ -661,6 +677,8 @@ impl Clone for RouteContext {
             child: self.child.clone(),
             preload_owner: self.preload_owner.clone(),
             preload_abort: Arc::clone(&self.preload_abort),
+            renderers: Arc::clone(&self.renderers),
+            chosen: Arc::clone(&self.chosen),
         }
     }
 }
@@ -681,6 +699,102 @@ fn notify_loaded(loaded: impl IntoIterator<Item = (ArcTrigger, AbortHandle)>) {
     }
 }
 
+/// Resolves once the view a navigation shows in an outlet has been chosen.
+type FullLoader = Pin<Box<dyn Future<Output = ()>>>;
+
+/// Counts the `<Outlet/>`s that render an outlet.
+#[derive(Default)]
+struct Renderers(Mutex<RenderersInner>);
+
+#[derive(Default)]
+struct RenderersInner {
+    count: usize,
+    waiting: Vec<Weak<AtomicWaker>>,
+}
+
+impl Renderers {
+    /// Counts an `<Outlet/>` that renders the outlet, until it is cleaned up.
+    fn track(this: &Arc<Self>) {
+        this.0.lock().or_poisoned().count += 1;
+        Owner::on_cleanup({
+            let this = Arc::clone(this);
+            move || {
+                let waiting = {
+                    let mut inner = this.0.lock().or_poisoned();
+                    inner.count = inner.count.saturating_sub(1);
+                    if inner.count == 0 {
+                        mem::take(&mut inner.waiting)
+                    } else {
+                        Vec::new()
+                    }
+                };
+                for waker in waiting.iter().filter_map(Weak::upgrade) {
+                    waker.wake();
+                }
+            }
+        });
+    }
+
+    /// Whether nothing renders the outlet (else `waker` waits for that).
+    fn poll_none(&self, waker: &Arc<AtomicWaker>) -> bool {
+        let mut inner = self.0.lock().or_poisoned();
+        if inner.count == 0 {
+            return true;
+        }
+        // forget the futures that no longer wait
+        inner.waiting.retain(|waiting| waiting.strong_count() > 0);
+        if !inner
+            .waiting
+            .iter()
+            .any(|waiting| waiting.as_ptr() == Arc::as_ptr(waker))
+        {
+            inner.waiting.push(Arc::downgrade(waker));
+        }
+        false
+    }
+}
+
+/// An outlet above another: when its view is chosen, and what renders it.
+type Ancestor = (Option<Shared<oneshot::Receiver<()>>>, Arc<Renderers>);
+
+/// Resolves once an outlet's new view is chosen, or once nothing renders it.
+async fn chosen_while_rendered(
+    mut chosen: oneshot::Receiver<Option<Owner>>,
+    renderers: Arc<Renderers>,
+    mut ancestors: Vec<Ancestor>,
+) {
+    let waker = Arc::new(AtomicWaker::new());
+    poll_fn(|cx| {
+        waker.register(cx.waker());
+        if chosen.poll_unpin(cx).is_ready() {
+            return Poll::Ready(());
+        }
+        // a view only renders its child outlet once it has been chosen, and
+        // only the top-level outlet is always rendered
+        for (depth, (ancestor_chosen, ancestor_renderers)) in
+            ancestors.iter_mut().enumerate()
+        {
+            if let Some(pending) = ancestor_chosen {
+                if pending.poll_unpin(cx).is_pending() {
+                    return if depth > 0 && ancestor_renderers.poll_none(&waker)
+                    {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    };
+                }
+                *ancestor_chosen = None;
+            }
+        }
+        if renderers.poll_none(&waker) {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
+}
+
 trait AddNestedRoute {
     fn build_nested_route(
         self,
@@ -698,7 +812,7 @@ trait AddNestedRoute {
         base: Option<Oco<'static, str>>,
         items: &mut usize,
         loaders: &mut Vec<Preloader>,
-        full_loaders: &mut Vec<oneshot::Receiver<Option<Owner>>>,
+        full_loaders: &mut Vec<FullLoader>,
         outlets: &mut Vec<RouteContext>,
         set_is_routing: bool,
         level: u8,
@@ -760,6 +874,8 @@ where
         // storing a view in a signal would mean we need to keep a copy stored in the signal and
         // require that we can clone it out
         let trigger = ArcTrigger::new();
+        let (chosen_tx, chosen) = oneshot::channel();
+        let chosen_tx = Mutex::new(Some(chosen_tx));
 
         // add this outlet to the end of the outlet stack used for diffing
         let outlet = RouteContext {
@@ -776,6 +892,8 @@ where
             owner: Arc::new(Mutex::new(None)),
             preload_owner: outer_owner.child(),
             preload_abort: Default::default(),
+            renderers: Default::default(),
+            chosen: Arc::new(Mutex::new(chosen.shared())),
         };
         if !outlets.is_empty() {
             let prev_index = outlets.len().saturating_sub(1);
@@ -816,6 +934,7 @@ where
                         *route_owner.lock().or_poisoned() =
                             Some(owner_where_used.clone());
                         retain_data_owner(&owner_where_used, &data_owner);
+                        let chosen_tx = chosen_tx.lock().or_poisoned().take();
                         let view = view.clone();
                         let child = child.clone();
                         let params = params.clone();
@@ -834,6 +953,9 @@ where
                                         ScopedFuture::new(view.choose()),
                                     );
                                     let view = view.await;
+                                    if let Some(tx) = chosen_tx {
+                                        _ = tx.send(());
+                                    }
                                     let view = MatchedRoute(
                                         matched.0.get_untracked(),
                                         view,
@@ -875,7 +997,7 @@ where
         base: Option<Oco<'static, str>>,
         items: &mut usize,
         preloaders: &mut Vec<Preloader>,
-        full_loaders: &mut Vec<oneshot::Receiver<Option<Owner>>>,
+        full_loaders: &mut Vec<FullLoader>,
         outlets: &mut Vec<RouteContext>,
         set_is_routing: bool,
         level: u8,
@@ -891,6 +1013,16 @@ where
             *outlets[*items - 1].child.0.lock().or_poisoned() =
                 Some(outlets[*items].clone());
         }
+        let ancestors = outlets
+            .iter()
+            .take(*items)
+            .map(|outlet| {
+                (
+                    Some(outlet.chosen.lock().or_poisoned().clone()),
+                    Arc::clone(&outlet.renderers),
+                )
+            })
+            .collect::<Vec<_>>();
 
         let current = outlets.get_mut(*items);
         match current {
@@ -966,7 +1098,23 @@ where
 
                     let (full_tx, full_rx) = oneshot::channel();
                     let full_tx = Mutex::new(Some(full_tx));
-                    full_loaders.push(full_rx);
+                    let (chosen_tx, chosen) = oneshot::channel();
+                    let chosen_tx = Mutex::new(Some(chosen_tx));
+                    *current.chosen.lock().or_poisoned() = chosen.shared();
+                    // the router always renders the top-level outlet, while a
+                    // child outlet is only rendered if its parent's view has
+                    // an <Outlet/> on screen
+                    full_loaders.push(if ancestors.is_empty() {
+                        Box::pin(async move {
+                            _ = full_rx.await;
+                        })
+                    } else {
+                        Box::pin(chosen_while_rendered(
+                            full_rx,
+                            Arc::clone(&current.renderers),
+                            ancestors,
+                        ))
+                    });
                     let outlet = current.clone();
 
                     // send the new view, with the new owner, through the channel to the Outlet,
@@ -1015,6 +1163,8 @@ where
                                     let view = view.clone();
                                     let full_tx =
                                         full_tx.lock().or_poisoned().take();
+                                    let chosen_tx =
+                                        chosen_tx.lock().or_poisoned().take();
                                     let child = child.clone();
                                     let params =
                                         params_including_parents.clone();
@@ -1042,6 +1192,9 @@ where
 
                                         let view = view.await;
 
+                                        if let Some(tx) = chosen_tx {
+                                            _ = tx.send(());
+                                        }
                                         if let Some(tx) = full_tx {
                                             _ = tx.send(prev_owner);
                                         }
@@ -1174,6 +1327,7 @@ where
     let child = child.lock().or_poisoned().clone();
     let outer_owner = Owner::current().unwrap();
     child.map(|child| {
+        Renderers::track(&child.renderers);
         move || {
             child.trigger.track();
             let mut view_fn = child.view_fn.lock().or_poisoned();
@@ -1193,4 +1347,132 @@ fn merge_with_parent_params(
         }
         merged
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::task::{ArcWake, waker};
+    use std::{
+        pin::pin,
+        sync::atomic::{AtomicBool, Ordering},
+        task::{Context, Waker},
+    };
+
+    #[derive(Default)]
+    struct Woken(AtomicBool);
+
+    impl ArcWake for Woken {
+        fn wake_by_ref(this: &Arc<Self>) {
+            this.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn new_waker() -> (Arc<Woken>, Waker) {
+        let woken = Arc::new(Woken::default());
+        let waker = waker(Arc::clone(&woken));
+        (woken, waker)
+    }
+
+    fn parent_chosen() -> Vec<Ancestor> {
+        let (tx, rx) = oneshot::channel();
+        _ = tx.send(());
+        vec![(Some(rx.shared()), Arc::default())]
+    }
+
+    #[test]
+    fn waiting_for_a_rendered_outlet_ends_once_nothing_renders_it() {
+        let outlet = Owner::new();
+        let renderers = Arc::<Renderers>::default();
+        outlet.with(|| Renderers::track(&renderers));
+        let (_chosen_tx, chosen) = oneshot::channel::<Option<Owner>>();
+        let mut waiting = pin!(chosen_while_rendered(
+            chosen,
+            Arc::clone(&renderers),
+            parent_chosen()
+        ));
+        let (woken, waker) = new_waker();
+        let mut cx = Context::from_waker(&waker);
+        assert!(waiting.as_mut().poll(&mut cx).is_pending());
+
+        // the <Outlet/> is disposed of, and another one renders the outlet
+        outlet.cleanup();
+        outlet.with(|| Renderers::track(&renderers));
+        assert!(waiting.as_mut().poll(&mut cx).is_pending());
+
+        outlet.cleanup();
+        assert!(woken.0.load(Ordering::Relaxed));
+        assert!(waiting.as_mut().poll(&mut cx).is_ready());
+    }
+
+    #[test]
+    fn waiting_for_a_rendered_outlet_leaves_no_waker_behind() {
+        let outlet = Owner::new();
+        let renderers = Arc::<Renderers>::default();
+        outlet.with(|| Renderers::track(&renderers));
+        // the navigations that replace the outlet's view, each one waiting
+        // for it in a task of its own
+        for _ in 0..3 {
+            let (chosen_tx, chosen) = oneshot::channel::<Option<Owner>>();
+            let mut waiting = pin!(chosen_while_rendered(
+                chosen,
+                Arc::clone(&renderers),
+                parent_chosen()
+            ));
+            let (_, waker) = new_waker();
+            let mut cx = Context::from_waker(&waker);
+            assert!(waiting.as_mut().poll(&mut cx).is_pending());
+            _ = chosen_tx.send(None);
+            assert!(waiting.as_mut().poll(&mut cx).is_ready());
+        }
+        let (wakers, live) = {
+            let inner = renderers.0.lock().or_poisoned();
+            let live = inner.waiting.iter().filter(|w| w.strong_count() > 0);
+            (inner.waiting.len(), live.count())
+        };
+        assert!(wakers <= 1, "{wakers} wakers");
+        assert_eq!(live, 0);
+    }
+
+    #[test]
+    fn waiting_for_an_outlet_does_not_end_before_its_parent_is_chosen() {
+        let renderers = Arc::<Renderers>::default();
+        let (_chosen_tx, chosen) = oneshot::channel::<Option<Owner>>();
+        let (parent_tx, parent) = oneshot::channel();
+        let mut waiting = pin!(chosen_while_rendered(
+            chosen,
+            Arc::clone(&renderers),
+            vec![(Some(parent.shared()), Arc::default())]
+        ));
+        let (woken, waker) = new_waker();
+        let mut cx = Context::from_waker(&waker);
+        // nothing renders the outlet yet, because its parent is not on screen
+        assert!(waiting.as_mut().poll(&mut cx).is_pending());
+
+        _ = parent_tx.send(());
+        assert!(woken.0.load(Ordering::Relaxed));
+        assert!(waiting.as_mut().poll(&mut cx).is_ready());
+    }
+
+    #[test]
+    fn waiting_for_an_outlet_ends_once_nothing_renders_an_ancestor() {
+        let (_chosen_tx, chosen) = oneshot::channel::<Option<Owner>>();
+        let (_middle_tx, middle) = oneshot::channel();
+        let middle_renderers = Arc::<Renderers>::default();
+        let renderer = Owner::new();
+        renderer.with(|| Renderers::track(&middle_renderers));
+        let mut ancestors = parent_chosen();
+        ancestors.push((Some(middle.shared()), Arc::clone(&middle_renderers)));
+        let mut waiting =
+            pin!(chosen_while_rendered(chosen, Arc::default(), ancestors));
+        let (woken, waker) = new_waker();
+        let mut cx = Context::from_waker(&waker);
+        // the view of the outlet in the middle is not chosen yet, and
+        // something renders that outlet
+        assert!(waiting.as_mut().poll(&mut cx).is_pending());
+
+        renderer.cleanup();
+        assert!(woken.0.load(Ordering::Relaxed));
+        assert!(waiting.as_mut().poll(&mut cx).is_ready());
+    }
 }

@@ -22,6 +22,7 @@ mod pr_5030;
 mod pr_5031;
 mod pr_5036;
 mod pr_5042;
+mod pr_5060;
 
 #[cfg(feature = "hydrate")]
 #[wasm_bindgen::prelude::wasm_bindgen]
