@@ -938,6 +938,9 @@ where
     fn into_iter(self) -> StoreFieldKeyedIter<Inner, Prev, K, T> {
         // reactively track changes to this field
         self.update_keys();
+        self.get_trigger(self.path().into_iter().collect())
+            .keyed_iteration
+            .track();
         self.track_field();
 
         // get the current length of the field by accessing slice

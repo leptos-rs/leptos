@@ -299,6 +299,7 @@ struct TriggerMap(FxHashMap<StorePath, StoreFieldTrigger>);
 pub struct StoreFieldTrigger {
     pub(crate) this: ArcTrigger,
     pub(crate) children: ArcTrigger,
+    pub(crate) keyed_iteration: ArcTrigger,
 }
 
 impl StoreFieldTrigger {
