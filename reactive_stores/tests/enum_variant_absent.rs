@@ -11,16 +11,23 @@ use std::sync::{
 #[derive(Store, Patch)]
 enum Screen {
     Active(u32),
+    Editing { value: u32 },
     Inactive,
 }
 
 #[test]
-fn old_payload_reads_as_absent() {
-    let store = ArcStore::new(Screen::Active(1));
-    let payload = store.clone().active_0().unwrap();
+fn named_payload_is_absent_until_its_variant_returns() {
+    let store = ArcStore::new(Screen::Editing { value: 1 });
+    let payload = store.clone().editing_value().unwrap();
+    assert_eq!(payload.try_get(), Some(1));
     store.patch(Screen::Inactive);
 
     assert_eq!(payload.try_get(), None);
+
+    store.patch(Screen::Editing { value: 2 });
+    assert_eq!(payload.try_get(), Some(2));
+    payload.set(3);
+    assert_eq!(payload.try_get(), Some(3));
 }
 
 #[test]
