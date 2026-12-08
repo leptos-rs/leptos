@@ -66,10 +66,14 @@ pub trait StoreField: Sized {
     #[track_caller]
     fn keys(&self) -> Option<KeyMap>;
 
-    /// Returns triggers for keyed descendants, this field, and its parents.
+    /// Returns triggers for this field, and all parent fields.
+    ///
+    /// A write may remove keyed rows below this field, so the `children` of
+    /// those keyed fields come first: what iterates them drops the removed
+    /// rows before the rows' readers run.
     fn triggers_for_current_path(&self) -> Vec<ArcTrigger> {
         let path: StorePath = self.path().into_iter().collect();
-        let mut triggers = keyed_notifications(self, &path);
+        let mut triggers = keyed_children(self, &path);
         triggers.extend(self.triggers_for_path(path));
         triggers
     }
@@ -186,7 +190,8 @@ where
     fn writer(&self) -> Option<Self::Writer> {
         let trigger = self.get_trigger(Default::default());
         let guard = UntrackedWriteGuard::try_new(Arc::clone(&self.value))?;
-        let mut triggers = keyed_notifications(self, &StorePath::default());
+        // see `triggers_for_current_path`
+        let mut triggers = keyed_children(self, &StorePath::default());
         triggers.push(trigger.children);
         Some(WriteGuard::new(triggers, guard))
     }
@@ -254,29 +259,19 @@ where
     }
 }
 
-// Queue keyed iterators before ordinary reads, even when a row reads another
-// list that is also notified by this write.
-fn keyed_notifications<F: StoreField>(
+/// The `children` triggers of the keyed fields at or below `path`, outermost
+/// first.
+fn keyed_children<F: StoreField>(
     field: &F,
     path: &StorePath,
 ) -> Vec<ArcTrigger> {
-    let Some(keys) = field.keys() else {
-        return Vec::new();
-    };
-    let paths = keys.keyed_paths_under(path);
-    // The normal write notifications already include this field's children.
-    let skip_children = usize::from(paths.first() == Some(path));
-    let keyed: Vec<_> = paths
-        .into_iter()
-        .map(|path| field.get_trigger(path))
-        .collect();
-    let mut ordered = Vec::with_capacity(keyed.len() * 2 - skip_children);
-    ordered.extend(keyed.iter().map(|trigger| trigger.keyed_iteration.clone()));
-    ordered.extend(
-        keyed
-            .into_iter()
-            .skip(skip_children)
-            .map(|trigger| trigger.children),
-    );
-    ordered
+    field
+        .keys()
+        .map(|keys| {
+            keys.keyed_paths_under(path)
+                .into_iter()
+                .map(|keyed| field.get_trigger(keyed).children)
+                .collect()
+        })
+        .unwrap_or_default()
 }
