@@ -16,6 +16,7 @@ mod issue_4985;
 mod issue_4991;
 mod issue_4992;
 mod issue_5000;
+mod issue_5052;
 mod issue_5054;
 mod pr_4015;
 mod pr_4091;
