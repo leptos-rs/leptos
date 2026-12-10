@@ -18,9 +18,11 @@ mod issue_4992;
 mod issue_5000;
 mod pr_4015;
 mod pr_4091;
+mod pr_4861;
 mod pr_5030;
 mod pr_5031;
 mod pr_5036;
+mod pr_5042;
 
 #[cfg(feature = "hydrate")]
 #[wasm_bindgen::prelude::wasm_bindgen]
