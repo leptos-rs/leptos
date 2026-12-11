@@ -528,9 +528,10 @@ fn variant_to_tokens(
                                     .map(|reader| matches!(&*reader, #name::#orig_ident { .. }))
                                     .unwrap_or(false);
                                 if matches {
-                                    Some(#library_path::Subfield::new(
+                                    Some(#library_path::Subfield::new_variant(
                                         self,
                                         #segment.into(),
+                                        |prev| matches!(prev, #name::#orig_ident { .. }),
                                         |prev| {
                                             match prev {
                                                 #name::#orig_ident { #field_ident, .. } => Some(#field_ident),
@@ -612,9 +613,10 @@ fn variant_to_tokens(
                                     .map(|reader| matches!(&*reader, #name::#orig_ident(..)))
                                     .unwrap_or(false);
                                 if matches {
-                                    Some(#library_path::Subfield::new(
+                                    Some(#library_path::Subfield::new_variant(
                                         self,
                                         #segment.into(),
+                                        |prev| matches!(prev, #name::#orig_ident(..)),
                                         |prev| {
                                             match prev {
                                                 #name::#orig_ident(#(#ignore_before)* this, #(#ignore_after)*) => Some(this),
