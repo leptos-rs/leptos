@@ -29,6 +29,7 @@ use reactive_graph::{
 };
 use send_wrapper::SendWrapper;
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     fmt::Debug,
     future::Future,
@@ -70,7 +71,7 @@ where
     outlets: Vec<RouteContext>,
     // TODO loading fallback
     #[allow(clippy::type_complexity)]
-    view: Rc<RefCell<EitherOf3State<(), Fal, AnyView>>>,
+    view: Rc<RefCell<EitherOf3State<(), OwnedView<Fal>, AnyView>>>,
     // held to keep the Owner alive until the router is dropped
     #[allow(unused)]
     outer_owner: Owner,
@@ -106,13 +107,15 @@ where
         let new_match = routes.match_route(url.path());
 
         // start with an empty view because we'll be loading routes async
-        let view = EitherOf3::A(()).build();
+        let view = outer_owner.with(|| EitherOf3::A(()).build());
         let view = Rc::new(RefCell::new(view));
         let matched_view = match new_match {
             None => {
                 // the fallback may navigate, which writes the URL signal
                 drop(url);
-                EitherOf3::B(fallback())
+                EitherOf3::B(
+                    outer_owner.child().with(|| OwnedView::new(fallback())),
+                )
             }
             Some(route) => {
                 route.build_nested_route(
@@ -138,20 +141,23 @@ where
                 .iter()
                 .map(|outlet| Arc::clone(&outlet.owner))
                 .collect::<Vec<_>>();
-            ScopedFuture::new(async move {
-                // notify the outlets whose views have loaded, except those
-                // that a navigation has since replaced, removed or rendered
-                let loaded = join_all(loaders).await.into_iter().zip(rendered);
-                notify_loaded(loaded.filter_map(|(loaded, rendered)| {
-                    loaded
-                        .ok()
-                        .filter(|_| rendered.lock().or_poisoned().is_none())
-                }));
-                // a navigation that started in the meantime has rendered the
-                // outlets it shows (or the fallback) itself
-                if !navigated.get() {
-                    matched_view.rebuild(&mut *view.borrow_mut());
-                }
+            outer_owner.with(|| {
+                ScopedFuture::new(async move {
+                    // notify the outlets whose views have loaded, except those
+                    // that a navigation has since replaced, removed or rendered
+                    let loaded =
+                        join_all(loaders).await.into_iter().zip(rendered);
+                    notify_loaded(loaded.filter_map(|(loaded, rendered)| {
+                        loaded
+                            .ok()
+                            .filter(|_| rendered.lock().or_poisoned().is_none())
+                    }));
+                    // a navigation that started in the meantime has rendered
+                    // the outlets it shows (or the fallback) itself
+                    if !navigated.get() {
+                        matched_view.rebuild(&mut *view.borrow_mut());
+                    }
+                })
             })
         });
 
@@ -188,8 +194,12 @@ where
 
         match new_match {
             None => {
-                EitherOf3::<(), Fal, AnyView>::B((self.fallback)())
-                    .rebuild(&mut state.view.borrow_mut());
+                EitherOf3::<(), OwnedView<Fal>, AnyView>::B(
+                    self.outer_owner
+                        .child()
+                        .with(|| OwnedView::new((self.fallback)())),
+                )
+                .rebuild(&mut state.view.borrow_mut());
                 for outlet in &state.outlets {
                     outlet.abort_preload();
                 }
@@ -264,10 +274,9 @@ where
                 // if the top-level outlet is not rendered yet (fallback, or
                 // the initial load was still pending), show the view instead
                 if !matches!(state.view.borrow().state, EitherOf3::C(_)) {
-                    EitherOf3::<(), Fal, AnyView>::C(top_level_outlet(
-                        &state.outlets,
-                        &self.outer_owner,
-                    ))
+                    EitherOf3::<(), OwnedView<Fal>, AnyView>::C(
+                        top_level_outlet(&state.outlets, &self.outer_owner),
+                    )
                     .rebuild(&mut *state.view.borrow_mut());
                 }
             }
@@ -489,7 +498,9 @@ where
                 None => {
                     // the fallback may navigate, which writes the URL signal
                     drop(url);
-                    EitherOf3::B(fallback())
+                    EitherOf3::B(
+                        outer_owner.child().with(|| OwnedView::new(fallback())),
+                    )
                 }
                 Some(route) => {
                     route.build_nested_route(
@@ -549,7 +560,9 @@ where
                 None => {
                     // the fallback may navigate, which writes the URL signal
                     drop(url);
-                    EitherOf3::B(fallback())
+                    EitherOf3::B(
+                        outer_owner.child().with(|| OwnedView::new(fallback())),
+                    )
                 }
                 Some(route) => {
                     route.build_nested_route(
@@ -591,6 +604,7 @@ pub(crate) struct RouteContext {
     trigger: ArcTrigger,
     url: ArcRwSignal<Url>,
     params: ArcRwSignal<ParamsMap>,
+    own_params: ArcRwSignal<ParamsMap>,
     pub matched: ArcRwSignal<String>,
     base: Option<Oco<'static, str>>,
     view_fn: Arc<Mutex<OutletViewFn>>,
@@ -654,6 +668,7 @@ impl Clone for RouteContext {
             id: self.id,
             trigger: self.trigger.clone(),
             params: self.params.clone(),
+            own_params: self.own_params.clone(),
             matched: self.matched.clone(),
             base: self.base.clone(),
             view_fn: Arc::clone(&self.view_fn),
@@ -679,6 +694,15 @@ fn notify_loaded(loaded: impl IntoIterator<Item = (ArcTrigger, AbortHandle)>) {
             trigger.notify();
         }
     }
+}
+
+fn own_params<Child: MatchParams>(
+    match_params: Vec<(Cow<'static, str>, String)>,
+    child: Option<&Child>,
+) -> ParamsMap {
+    let child_len = child.map_or(0, |child| child.to_params().len());
+    let own_len = match_params.len().saturating_sub(child_len);
+    match_params.into_iter().take(own_len).collect()
 }
 
 trait AddNestedRoute {
@@ -722,7 +746,8 @@ where
 
         // the params signal can be updated to allow the same outlet to update to changes in the
         // params, even if there's not a route match change
-        let params = ArcRwSignal::new(self.to_params().into_iter().collect());
+        let match_params = self.to_params();
+        let params = ArcRwSignal::new(match_params.iter().cloned().collect());
 
         // the URL signal is used for access to things like search query
         // this is provided per nested route, specifically so that navigating *away* from a route
@@ -733,9 +758,13 @@ where
         // the matched signal will also be updated on every match
         // it's used for relative route resolution
         let matched = ArcRwSignal::new(self.as_matched().to_string());
+        let id = self.as_id();
+        let (view, child) = self.into_view_and_child();
+        let own_params =
+            ArcRwSignal::new(own_params(match_params, child.as_ref()));
         let (parent_params, parent_matches): (Vec<_>, Vec<_>) = outlets
             .iter()
-            .map(|route| (route.params.clone(), route.matched.clone()))
+            .map(|route| (route.own_params.clone(), route.matched.clone()))
             .unzip();
         let params_including_parents =
             merge_with_parent_params(parent_params, params.clone());
@@ -763,10 +792,11 @@ where
 
         // add this outlet to the end of the outlet stack used for diffing
         let outlet = RouteContext {
-            id: self.as_id(),
+            id,
             url,
             trigger: trigger.clone(),
             params,
+            own_params,
             matched,
             view_fn: Arc::new(Mutex::new(Box::new(|_owner| {
                 Suspend::new(Box::pin(async { ().into_any() }))
@@ -785,8 +815,6 @@ where
         outlets.push(outlet.clone());
 
         // send the initial view through the channel, and recurse through the children
-        let (view, child) = self.into_view_and_child();
-
         let preloader = ScopedFuture::new({
             let url = outlet.url.clone();
             let matched = Matched(matched_including_parents);
@@ -884,7 +912,7 @@ where
         let (parent_params, parent_matches): (Vec<_>, Vec<_>) = outlets
             .iter()
             .take(*items)
-            .map(|route| (route.params.clone(), route.matched.clone()))
+            .map(|route| (route.own_params.clone(), route.matched.clone()))
             .unzip();
 
         if outlets.get(*items).is_some() && *items > 0 {
@@ -912,11 +940,13 @@ where
                 let id = self.as_id();
 
                 // build new params and matched strings
+                let match_params = self.to_params();
                 let new_params =
-                    self.to_params().into_iter().collect::<ParamsMap>();
+                    match_params.iter().cloned().collect::<ParamsMap>();
                 let new_match = self.as_matched().to_owned();
 
                 let (view, child) = self.into_view_and_child();
+                let new_own_params = own_params(match_params, child.as_ref());
 
                 // if the IDs don't match, everything below in the tree needs to be swapped:
                 // 1) replace this outlet with the next view, with a new owner and new signals for
@@ -937,6 +967,10 @@ where
                     let old_params = mem::replace(
                         &mut current.params,
                         ArcRwSignal::new(new_params),
+                    );
+                    let old_own_params = mem::replace(
+                        &mut current.own_params,
+                        ArcRwSignal::new(new_own_params),
                     );
                     let old_matched = mem::replace(
                         &mut current.matched,
@@ -1052,6 +1086,7 @@ where
                                 });
 
                             drop(old_params);
+                            drop(old_own_params);
                             drop(old_url);
                             drop(old_matched);
                             trigger
@@ -1086,6 +1121,7 @@ where
                 // then just keep rebuilding recursively, checking the remaining routes in the list
                 current.matched.set(new_match);
                 current.params.set(new_params);
+                current.own_params.set(new_own_params);
                 current.url.set(url.to_owned());
                 if let Some(child) = child {
                     *items += 1;
@@ -1151,10 +1187,11 @@ fn top_level_outlet(outlets: &[RouteContext], outer_owner: &Owner) -> AnyView {
     let child = outlet.child.clone();
     let view_fn = outlet.view_fn.clone();
     let trigger = outlet.trigger.clone();
-    outer_owner.clone().with(|| {
+    let outlet_owner = outer_owner.child();
+    outlet_owner.with(|| {
         provide_context(child.clone());
         let outer_owner = outer_owner.clone();
-        (move || {
+        OwnedView::new(move || {
             trigger.track();
             let mut view_fn = view_fn.lock().or_poisoned();
             view_fn(outer_owner.child())
