@@ -1,9 +1,9 @@
 use leptos::prelude::*;
-use leptos_router::{
-    components::Route,
-    hooks::{query_signal, use_location},
-    path, MatchNestedRoutes,
-};
+use leptos_router::components::Route;
+use leptos_router::hooks::query_signal;
+use leptos_router::hooks::use_location;
+use leptos_router::path;
+use leptos_router::MatchNestedRoutes;
 
 // https://github.com/leptos-rs/leptos/issues/4992
 

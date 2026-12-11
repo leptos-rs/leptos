@@ -1,9 +1,9 @@
-use leptos::{context::Provider, prelude::*};
-use leptos_router::{
-    components::{ParentRoute, Route},
-    nested_router::Outlet,
-    path,
-};
+use leptos::context::Provider;
+use leptos::prelude::*;
+use leptos_router::components::ParentRoute;
+use leptos_router::components::Route;
+use leptos_router::nested_router::Outlet;
+use leptos_router::path;
 
 #[component]
 pub fn Routes4015() -> impl leptos_router::MatchNestedRoutes + Clone {

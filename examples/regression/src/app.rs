@@ -1,20 +1,36 @@
-use crate::{
-    issue_4005::Routes4005, issue_4088::Routes4088, issue_4217::Routes4217,
-    issue_4285::Routes4285, issue_4296::Routes4296, issue_4324::Routes4324,
-    issue_4492::Routes4492, issue_4881::Routes4881, issue_4897::Routes4897,
-    issue_4908::Routes4908, issue_4968::Routes4968, issue_4971::Routes4971,
-    issue_4980::Routes4980, issue_4985::Routes4985, issue_4991::Routes4991,
-    issue_4992::Routes4992, issue_5000::Routes5000, issue_5052::Routes5052,
-    issue_5054::Routes5054, pr_4015::Routes4015, pr_4091::Routes4091,
-    pr_4861::Routes4861, pr_5030::Routes5030, pr_5031::Routes5031,
-    pr_5036::Routes5036, pr_5042::Routes5042,
-};
+use crate::issue_4005::Routes4005;
+use crate::issue_4088::Routes4088;
+use crate::issue_4217::Routes4217;
+use crate::issue_4285::Routes4285;
+use crate::issue_4296::Routes4296;
+use crate::issue_4324::Routes4324;
+use crate::issue_4492::Routes4492;
+use crate::issue_4881::Routes4881;
+use crate::issue_4897::Routes4897;
+use crate::issue_4908::Routes4908;
+use crate::issue_4968::Routes4968;
+use crate::issue_4971::Routes4971;
+use crate::issue_4980::Routes4980;
+use crate::issue_4985::Routes4985;
+use crate::issue_4991::Routes4991;
+use crate::issue_4992::Routes4992;
+use crate::issue_5000::Routes5000;
+use crate::issue_5052::Routes5052;
+use crate::issue_5054::Routes5054;
+use crate::pr_4015::Routes4015;
+use crate::pr_4091::Routes4091;
+use crate::pr_4861::Routes4861;
+use crate::pr_5030::Routes5030;
+use crate::pr_5031::Routes5031;
+use crate::pr_5036::Routes5036;
+use crate::pr_5042::Routes5042;
 use leptos::prelude::*;
-use leptos_meta::{MetaTags, *};
-use leptos_router::{
-    components::{Route, Router, Routes},
-    path,
-};
+use leptos_meta::MetaTags;
+use leptos_meta::*;
+use leptos_router::components::Route;
+use leptos_router::components::Router;
+use leptos_router::components::Routes;
+use leptos_router::path;
 
 pub fn shell(options: LeptosOptions) -> impl IntoView {
     view! {

@@ -1,9 +1,16 @@
 use leptos::prelude::*;
 #[allow(unused_imports)]
-use leptos_router::{
-    components::Route, path, Lazy, MatchNestedRoutes, NavigateOptions,
-};
-use leptos_router::{hooks::use_query_map, LazyRoute};
+use leptos_router::components::Route;
+use leptos_router::hooks::use_query_map;
+#[allow(unused_imports)]
+use leptos_router::path;
+#[allow(unused_imports)]
+use leptos_router::Lazy;
+use leptos_router::LazyRoute;
+#[allow(unused_imports)]
+use leptos_router::MatchNestedRoutes;
+#[allow(unused_imports)]
+use leptos_router::NavigateOptions;
 
 #[component]
 pub fn Routes4296() -> impl MatchNestedRoutes + Clone {

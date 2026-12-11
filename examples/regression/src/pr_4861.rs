@@ -1,11 +1,18 @@
 use futures::channel::oneshot;
 use leptos::prelude::*;
-use leptos_router::{
-    components::{FlatRoutes, Outlet, ParentRoute, Route, Router, Routes},
-    hooks::use_navigate,
-    path, Lazy, LazyRoute, MatchNestedRoutes,
-};
-use std::cell::{Cell, RefCell};
+use leptos_router::components::FlatRoutes;
+use leptos_router::components::Outlet;
+use leptos_router::components::ParentRoute;
+use leptos_router::components::Route;
+use leptos_router::components::Router;
+use leptos_router::components::Routes;
+use leptos_router::hooks::use_navigate;
+use leptos_router::path;
+use leptos_router::Lazy;
+use leptos_router::LazyRoute;
+use leptos_router::MatchNestedRoutes;
+use std::cell::Cell;
+use std::cell::RefCell;
 
 // https://github.com/leptos-rs/leptos/pull/4861
 //
