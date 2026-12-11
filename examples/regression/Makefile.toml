@@ -6,3 +6,7 @@ extend = [
 [env]
 
 CLIENT_PROCESS_NAME = "regression"
+
+# use local rustfmt config
+[tasks.check-format]
+env = { LEPTOS_PROJECT_DIRECTORY = "./" }
