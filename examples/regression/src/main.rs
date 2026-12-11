@@ -3,11 +3,12 @@
 async fn main() {
     use axum::Router;
     use leptos::prelude::*;
-    use leptos_axum::{
-        generate_route_list, serve_site_root_service, ErrorHandler,
-        LeptosRoutes,
-    };
-    use regression::app::{shell, App};
+    use leptos_axum::generate_route_list;
+    use leptos_axum::serve_site_root_service;
+    use leptos_axum::ErrorHandler;
+    use leptos_axum::LeptosRoutes;
+    use regression::app::shell;
+    use regression::app::App;
 
     let conf = get_configuration(None).unwrap();
     let addr = conf.leptos_options.site_addr;

@@ -1,9 +1,14 @@
 use leptos::prelude::*;
-use leptos_router::{
-    components::{Outlet, ParentRoute, Route, Routes},
-    path, Lazy, LazyRoute, MatchNestedRoutes,
-};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use leptos_router::components::Outlet;
+use leptos_router::components::ParentRoute;
+use leptos_router::components::Route;
+use leptos_router::components::Routes;
+use leptos_router::path;
+use leptos_router::Lazy;
+use leptos_router::LazyRoute;
+use leptos_router::MatchNestedRoutes;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 
 // https://github.com/leptos-rs/leptos/pull/5042
 

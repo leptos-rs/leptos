@@ -1,9 +1,12 @@
 use leptos::prelude::*;
-use leptos_router::{
-    components::{Outlet, ParentRoute, Route},
-    hooks::use_params_map,
-    path, Lazy, LazyRoute, MatchNestedRoutes,
-};
+use leptos_router::components::Outlet;
+use leptos_router::components::ParentRoute;
+use leptos_router::components::Route;
+use leptos_router::hooks::use_params_map;
+use leptos_router::path;
+use leptos_router::Lazy;
+use leptos_router::LazyRoute;
+use leptos_router::MatchNestedRoutes;
 
 // https://github.com/leptos-rs/leptos/issues/5052
 
