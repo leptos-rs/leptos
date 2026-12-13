@@ -13,7 +13,7 @@ use either_of::{Either, EitherOf3};
 use futures::{
     FutureExt,
     channel::oneshot,
-    future::{AbortHandle, Abortable, Aborted, join_all},
+    future::{AbortHandle, Abortable, Aborted, Shared, join_all},
 };
 use leptos::{attr::any_attribute::AnyAttribute, component, oco::Oco};
 use or_poisoned::OrPoisoned;
@@ -36,7 +36,10 @@ use std::{
     iter, mem,
     pin::Pin,
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 use tachys::{
     hydration::Cursor,
@@ -624,6 +627,9 @@ pub(crate) struct RouteContext {
     preload_owner: Owner,
     child: ChildRoute,
     preload_abort: Arc<Mutex<Option<AbortHandle>>>,
+    full_abort: Arc<Mutex<Option<AbortHandle>>>,
+    renderers: Arc<AtomicUsize>,
+    chosen: Shared<oneshot::Receiver<()>>,
 }
 
 #[derive(Clone)]
@@ -671,6 +677,35 @@ impl RouteContext {
                 .map(move |loaded| loaded.map(|trigger| (trigger, handle))),
         )
     }
+
+    /// Counts an `<Outlet/>` that renders this outlet, until the returned
+    /// guard is dropped.
+    fn track_outlet(&self) -> RenderedOutlet {
+        self.renderers.fetch_add(1, Ordering::Relaxed);
+        RenderedOutlet(self.clone())
+    }
+
+    /// Ends the waits for this outlet's view and the views below it.
+    fn abort_full(&self) {
+        if let Some(handle) = self.full_abort.lock().or_poisoned().take() {
+            handle.abort();
+        }
+        let child = self.child.0.lock().or_poisoned().clone();
+        if let Some(child) = child {
+            child.abort_full();
+        }
+    }
+}
+
+/// An outlet that an `<Outlet/>` renders, counted until this is dropped.
+struct RenderedOutlet(RouteContext);
+
+impl Drop for RenderedOutlet {
+    fn drop(&mut self) {
+        if self.0.renderers.fetch_sub(1, Ordering::Relaxed) == 1 {
+            self.0.abort_full();
+        }
+    }
 }
 
 impl Clone for RouteContext {
@@ -688,6 +723,9 @@ impl Clone for RouteContext {
             child: self.child.clone(),
             preload_owner: self.preload_owner.clone(),
             preload_abort: Arc::clone(&self.preload_abort),
+            full_abort: Arc::clone(&self.full_abort),
+            renderers: Arc::clone(&self.renderers),
+            chosen: self.chosen.clone(),
         }
     }
 }
@@ -717,6 +755,24 @@ fn own_params<Child: MatchParams>(
     match_params.into_iter().take(own_len).collect()
 }
 
+/// A navigation's wait for the view of an outlet that it replaces.
+type FullLoader = Pin<Box<dyn Future<Output = Result<(), Aborted>>>>;
+
+/// Waits for an outlet's new view, unless no view above renders the outlet.
+async fn chosen_if_rendered(
+    full_rx: oneshot::Receiver<Option<Owner>>,
+    ancestors: Vec<(Shared<oneshot::Receiver<()>>, Arc<AtomicUsize>)>,
+) {
+    for (chosen, renderers) in ancestors {
+        // a view creates its <Outlet/>s while it is being chosen
+        _ = chosen.await;
+        if renderers.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+    }
+    _ = full_rx.await;
+}
+
 trait AddNestedRoute {
     fn build_nested_route(
         self,
@@ -734,7 +790,7 @@ trait AddNestedRoute {
         base: Option<Oco<'static, str>>,
         items: &mut usize,
         loaders: &mut Vec<Preloader>,
-        full_loaders: &mut Vec<oneshot::Receiver<Option<Owner>>>,
+        full_loaders: &mut Vec<FullLoader>,
         outlets: &mut Vec<RouteContext>,
         set_is_routing: bool,
         level: u8,
@@ -801,6 +857,8 @@ where
         // storing a view in a signal would mean we need to keep a copy stored in the signal and
         // require that we can clone it out
         let trigger = ArcTrigger::new();
+        let (chosen_tx, chosen) = oneshot::channel();
+        let chosen_tx = Mutex::new(Some(chosen_tx));
 
         // add this outlet to the end of the outlet stack used for diffing
         let outlet = RouteContext {
@@ -818,6 +876,9 @@ where
             owner: Arc::new(Mutex::new(None)),
             preload_owner: outer_owner.child(),
             preload_abort: Default::default(),
+            full_abort: Default::default(),
+            renderers: Default::default(),
+            chosen: chosen.shared(),
         };
         if !outlets.is_empty() {
             let prev_index = outlets.len().saturating_sub(1);
@@ -856,6 +917,7 @@ where
                         *route_owner.lock().or_poisoned() =
                             Some(owner_where_used.clone());
                         retain_data_owner(&owner_where_used, &data_owner);
+                        let chosen_tx = chosen_tx.lock().or_poisoned().take();
                         let view = view.clone();
                         let child = child.clone();
                         let params = params.clone();
@@ -874,6 +936,9 @@ where
                                         ScopedFuture::new(view.choose()),
                                     );
                                     let view = view.await;
+                                    if let Some(tx) = chosen_tx {
+                                        _ = tx.send(());
+                                    }
                                     let view = MatchedRoute(
                                         matched.0.get_untracked(),
                                         view,
@@ -915,7 +980,7 @@ where
         base: Option<Oco<'static, str>>,
         items: &mut usize,
         preloaders: &mut Vec<Preloader>,
-        full_loaders: &mut Vec<oneshot::Receiver<Option<Owner>>>,
+        full_loaders: &mut Vec<FullLoader>,
         outlets: &mut Vec<RouteContext>,
         set_is_routing: bool,
         level: u8,
@@ -931,6 +996,14 @@ where
             *outlets[*items - 1].child.0.lock().or_poisoned() =
                 Some(outlets[*items].clone());
         }
+        let ancestors = outlets
+            .iter()
+            .zip(outlets.iter().skip(1))
+            .take(*items)
+            .map(|(parent, outlet)| {
+                (parent.chosen.clone(), Arc::clone(&outlet.renderers))
+            })
+            .collect::<Vec<_>>();
 
         let current = outlets.get_mut(*items);
         match current {
@@ -1012,7 +1085,15 @@ where
 
                     let (full_tx, full_rx) = oneshot::channel();
                     let full_tx = Mutex::new(Some(full_tx));
-                    full_loaders.push(full_rx);
+                    let (chosen_tx, chosen) = oneshot::channel();
+                    let chosen_tx = Mutex::new(Some(chosen_tx));
+                    current.chosen = chosen.shared();
+                    let (full_abort, registration) = AbortHandle::new_pair();
+                    *current.full_abort.lock().or_poisoned() = Some(full_abort);
+                    full_loaders.push(Box::pin(Abortable::new(
+                        chosen_if_rendered(full_rx, ancestors),
+                        registration,
+                    )));
                     let outlet = current.clone();
 
                     // send the new view, with the new owner, through the channel to the Outlet,
@@ -1061,6 +1142,8 @@ where
                                     let view = view.clone();
                                     let full_tx =
                                         full_tx.lock().or_poisoned().take();
+                                    let chosen_tx =
+                                        chosen_tx.lock().or_poisoned().take();
                                     let child = child.clone();
                                     let params =
                                         params_including_parents.clone();
@@ -1088,6 +1171,9 @@ where
 
                                         let view = view.await;
 
+                                        if let Some(tx) = chosen_tx {
+                                            _ = tx.send(());
+                                        }
                                         if let Some(tx) = full_tx {
                                             _ = tx.send(prev_owner);
                                         }
@@ -1223,7 +1309,11 @@ where
     let child = child.lock().or_poisoned().clone();
     let outer_owner = Owner::current().unwrap();
     child.map(|child| {
+        // the view holds the count: a layout that creates its <Outlet/> again
+        // only drops the previous view afterwards, so the count stays above 0
+        let child = child.track_outlet();
         move || {
+            let RenderedOutlet(child) = &child;
             child.trigger.track();
             let mut view_fn = child.view_fn.lock().or_poisoned();
             view_fn(outer_owner.child())

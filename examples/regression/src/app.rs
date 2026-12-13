@@ -55,7 +55,8 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
 pub fn App() -> impl IntoView {
     provide_meta_context();
     let fallback = || view! { "Page not found." }.into_view();
-    let (_, set_is_routing) = signal(false);
+    let (is_routing, set_is_routing) = signal(false);
+    provide_context(is_routing);
 
     view! {
         <Stylesheet id="leptos" href="/pkg/regression.css"/>
@@ -139,6 +140,7 @@ fn HomePage() -> impl IntoView {
                 <li><a href="/5054/missing?q=1">"5054"</a></li>
                 <li><a href="/5060/nested">"5060-nested"</a></li>
                 <li><a href="/5060/flat">"5060-flat"</a></li>
+                <li><a href="/5060/recreated/1/posts">"5060-recreated"</a></li>
             </ul>
         </nav>
     }

@@ -31,6 +31,10 @@ pub fn Routes5060() -> impl MatchNestedRoutes + Clone {
                 <Route path=path!("page") view=|| view! { <Gated5060 name="page"/> }/>
                 <Route path=path!("other") view=|| view! { <Gated5060 name="other"/> }/>
             </ParentRoute>
+            <ParentRoute path=path!("recreated/:id") view=Recreated5060>
+                <Route path=path!("posts") view=|| view! { <p id="result">"posts"</p> }/>
+                <Route path=path!("photos") view=|| view! { <Gated5060 name="photos"/> }/>
+            </ParentRoute>
         </ParentRoute>
     }
     .into_inner()
@@ -45,6 +49,30 @@ fn Links5060() -> impl IntoView {
         {release_button("release-page", "page", true)}
         {release_button("release-other", "other", true)}
         <Outlet/>
+    }
+}
+
+// a layout that creates its `<Outlet/>` again whenever its own param changes
+#[component]
+fn Recreated5060() -> impl IntoView {
+    let params = use_params_map();
+    let is_routing = expect_context::<ReadSignal<bool>>();
+    view! {
+        <a href="/5060/recreated/1/posts">"posts-1"</a>
+        " "
+        <a href="/5060/recreated/1/photos">"photos-1"</a>
+        " "
+        <a href="/5060/recreated/2/photos">"photos-2"</a>
+        " "
+        {release_button("release-photos", "photos", true)}
+        <p>"is_routing: " <span id="is_routing">{move || is_routing.get().to_string()}</span></p>
+        {move || {
+            let id = params.read().get("id");
+            view! {
+                <p>"user: " <span id="user">{id}</span></p>
+                <Outlet/>
+            }
+        }}
     }
 }
 
@@ -126,9 +154,22 @@ fn Router5060(flat: bool) -> impl IntoView {
                             <Route path=path!("") view=|| view! { <p id="result">"home"</p> }/>
                             <Route path=path!("page") view=|| view! { <Gated5060 name="page"/> }/>
                             <Route path=path!("other") view=|| view! { <Gated5060 name="other"/> }/>
+                            // a layout that does not render its child routes
+                            <ParentRoute path=path!("hidden") view=|| view! { <p id="result">"hidden"</p> }>
+                                <Route path=path!("x") view=|| ()/>
+                                <Route path=path!("y") view=|| ()/>
+                                <ParentRoute path=path!("mid") view=Outlet>
+                                    <Route path=path!("a") view=|| ()/>
+                                    <Route path=path!("b") view=|| ()/>
+                                </ParentRoute>
+                            </ParentRoute>
                             <ParentRoute path=path!("layout") view={Lazy::<Layout5060>::new()}>
                                 <Route path=path!("x") view=|| view! { <p id="result">"x"</p> }/>
                                 <Route path=path!("y") view=|| view! { <Gated5060 name="y"/> }/>
+                            </ParentRoute>
+                            <ParentRoute path=path!("toggle") view=Toggle5060>
+                                <Route path=path!("x") view=|| view! { <p id="result">"x"</p> }/>
+                                <Route path=path!("y") view={Lazy::<Layout5060>::new()}/>
                             </ParentRoute>
                         </Routes>
                     }
@@ -143,7 +184,9 @@ fn Router5060(flat: bool) -> impl IntoView {
 fn Navigate5060() -> impl IntoView {
     let navigate = use_navigate();
     [
-        "", "page", "other", "nowhere", "item/1", "item/2", "layout/x", "layout/y",
+        "", "page", "other", "nowhere", "item/1", "item/2", "hidden/x",
+        "hidden/y", "hidden/mid/a", "hidden/mid/b", "layout/x", "layout/y",
+        "toggle/x", "toggle/y",
     ]
     .map(|path| {
         let navigate = navigate.clone();
@@ -155,6 +198,18 @@ fn Navigate5060() -> impl IntoView {
             </button>
         }
     })
+}
+
+// a layout that can hide its child routes
+#[component]
+fn Toggle5060() -> impl IntoView {
+    let (shown, set_shown) = signal(true);
+    view! {
+        <button id="hide-outlet" on:click=move |_| set_shown.set(false)>"hide"</button>
+        <Show when=move || shown.get()>
+            <Outlet/>
+        </Show>
+    }
 }
 
 // shows `name` once the gate `name` has been released

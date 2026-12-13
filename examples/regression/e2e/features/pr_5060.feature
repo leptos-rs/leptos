@@ -99,6 +99,37 @@ Feature: Check that PR 5060 does not regress
 		Then I see result has the text 2
 		And I see is_routing has the text false
 
+	Scenario: <Routes> does not wait for a child route that nothing renders
+		Given I load the path /5060/nested
+		When I wait 500ms
+		And I click the button mount
+		And I wait 200ms
+		And I click the button to-hidden-x
+		And I wait 200ms
+		And I click the button to-hidden-y
+		And I wait 200ms
+		Then I see is_routing has the text false
+		When I click the button to-hidden-mid-a
+		And I wait 200ms
+		And I click the button to-hidden-mid-b
+		And I wait 200ms
+		Then I see is_routing has the text false
+		And I see result has the text hidden
+
+	Scenario: <Routes> does not wait for a child route whose <Outlet/> goes away
+		Given I load the path /5060/nested
+		When I wait 500ms
+		And I click the button mount
+		And I wait 200ms
+		And I click the button to-toggle-x
+		And I wait 200ms
+		And I click the button to-toggle-y
+		And I wait 200ms
+		Then I see is_routing has the text true
+		When I click the button hide-outlet
+		And I wait 200ms
+		Then I see is_routing has the text false
+
 	Scenario: <Routes> waits for a layout that is still loading when its child changes
 		Given I load the path /5060/nested
 		When I wait 500ms
@@ -131,3 +162,31 @@ Feature: Check that PR 5060 does not regress
 		And I wait 200ms
 		Then I see result has the text other
 		And I see the path is /5060/links/other
+
+	Scenario: <Routes> waits for a child whose <Outlet/> is not created again
+		Given I load the path /5060/recreated/1/posts
+		When I wait 500ms
+		And I select the link photos-1
+		And I wait 200ms
+		Then I see is_routing has the text true
+		And I see result has the text posts
+		And I see the path is /5060/recreated/1/posts
+		When I click the button release-photos
+		And I wait 200ms
+		Then I see result has the text photos
+		And I see is_routing has the text false
+		And I see the path is /5060/recreated/1/photos
+
+	Scenario: <Routes> waits for a child whose <Outlet/> is created again
+		Given I load the path /5060/recreated/1/posts
+		When I wait 500ms
+		And I select the link photos-2
+		And I wait 200ms
+		Then I see is_routing has the text true
+		And I see result has the text posts
+		And I see the path is /5060/recreated/1/posts
+		When I click the button release-photos
+		And I wait 200ms
+		Then I see result has the text photos
+		And I see is_routing has the text false
+		And I see the path is /5060/recreated/2/photos
