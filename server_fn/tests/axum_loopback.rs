@@ -166,6 +166,64 @@ impl ServerFn for Sum {
     }
 }
 
+async fn ticker(
+    input: BoxedStream<Msg, ServerFnError>,
+) -> Result<BoxedStream<Msg, ServerFnError>, ServerFnError> {
+    drop(input);
+    Ok(stream::unfold(0, |next| async move {
+        if next == 3 {
+            return None;
+        }
+        // A tick later than the client's end-of-input frame, like a server
+        // push feed that does not react to its input.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        Some((Ok(Msg { v: next }), next + 1))
+    })
+    .into())
+}
+
+struct Ticker {
+    input: BoxedStream<Msg, ServerFnError>,
+}
+
+impl Deref for Ticker {
+    type Target = BoxedStream<Msg, ServerFnError>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.input
+    }
+}
+
+impl From<Ticker> for BoxedStream<Msg, ServerFnError> {
+    fn from(value: Ticker) -> Self {
+        value.input
+    }
+}
+
+impl From<BoxedStream<Msg, ServerFnError>> for Ticker {
+    fn from(input: BoxedStream<Msg, ServerFnError>) -> Self {
+        Self { input }
+    }
+}
+
+impl ServerFn for Ticker {
+    const PATH: &'static str = "/api/ticker";
+
+    type Client = ReqwestClient;
+    type Server = server_fn::axum::AxumServerFnBackend;
+    type Protocol = Websocket<JsonEncoding, JsonEncoding>;
+    type Output = BoxedStream<Msg, ServerFnError>;
+    type Error = ServerFnError;
+    type InputStreamError = ServerFnError;
+    type OutputStreamError = ServerFnError;
+
+    fn run_body(
+        self,
+    ) -> impl Future<Output = Result<Self::Output, Self::Error>> + Send {
+        ticker(self.input)
+    }
+}
+
 struct CountText(TextStream<ServerFnError>);
 
 impl From<TextStream<ServerFnError>> for CountText {
@@ -327,6 +385,7 @@ fn server_addr() -> SocketAddr {
     *SERVER.get_or_init(|| {
         server_fn::axum::register_explicit::<Idle>();
         server_fn::axum::register_explicit::<Sum>();
+        server_fn::axum::register_explicit::<Ticker>();
         server_fn::axum::register_explicit::<CountText>();
         server_fn::axum::register_explicit::<RecordText>();
         let listener = std::net::TcpListener::bind("127.0.0.1:0")
@@ -419,6 +478,41 @@ async fn client_signals_end_of_input_so_the_server_can_reply() {
         .await
         .expect("sum response should arrive before timeout");
     assert_eq!(result, Some(Ok(Msg { v: 6 })));
+    let end = timeout(Duration::from_secs(5), out.next())
+        .await
+        .expect("stream should end before timeout");
+    assert_eq!(end, None, "stream should end without an error");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn output_survives_when_server_fn_ignores_input() {
+    let _ = server_addr();
+    let input = stream::empty::<Result<Msg, ServerFnError>>();
+    let mut out = <Websocket<JsonEncoding, JsonEncoding> as Protocol<
+        Ticker,
+        BoxedStream<Msg, ServerFnError>,
+        ReqwestClient,
+        server_fn::axum::AxumServerFnBackend,
+        ServerFnError,
+    >>::run_client(
+        Ticker::PATH, Ticker::from(BoxedStream::from(input))
+    )
+    .await
+    .expect("websocket client should connect");
+
+    let mut received = Vec::new();
+    timeout(Duration::from_secs(5), async {
+        while let Some(item) = out.next().await {
+            received.push(item.expect("ticker message"));
+        }
+    })
+    .await
+    .expect("ticker output should end before timeout");
+    assert_eq!(
+        received,
+        [Msg { v: 0 }, Msg { v: 1 }, Msg { v: 2 }],
+        "all ticker messages should arrive"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
