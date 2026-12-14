@@ -381,10 +381,15 @@ impl Attribute for Vec<AnyAttribute> {
                         Rndr::set_inner_html(&old.el, "");
                     }
                     NamedAttributeKey::Property(prop_name) => {
-                        Rndr::set_property(
-                            &old.el,
-                            &prop_name,
-                            &wasm_bindgen::JsValue::UNDEFINED,
+                        // a form control stores `undefined` as the text
+                        // "undefined", so its `value` is reset to ""
+                        let reset = if prop_name == "value" {
+                            wasm_bindgen::JsValue::from_str("")
+                        } else {
+                            wasm_bindgen::JsValue::UNDEFINED
+                        };
+                        Rndr::set_property_or_value(
+                            &old.el, &prop_name, &reset,
                         );
                     }
                     NamedAttributeKey::Attribute(key) => {
