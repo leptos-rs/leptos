@@ -673,8 +673,10 @@ where
     type Value = T;
 
     fn try_write(&self) -> Option<impl UntrackableGuard<Target = Self::Value>> {
-        self.writer()
-            .map(|writer| WriteGuard::new(self.clone(), writer))
+        self.writer().map(|mut writer| {
+            writer.untrack();
+            WriteGuard::new(self.clone(), writer)
+        })
     }
 
     fn try_write_untracked(
@@ -845,7 +847,10 @@ where
     type Value = T;
 
     fn try_write(&self) -> Option<impl UntrackableGuard<Target = Self::Value>> {
-        self.writer().map(|writer| WriteGuard::new(*self, writer))
+        self.writer().map(|mut writer| {
+            writer.untrack();
+            WriteGuard::new(*self, writer)
+        })
     }
 
     fn try_write_untracked(
