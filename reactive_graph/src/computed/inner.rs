@@ -149,7 +149,7 @@ where
     fn update_if_necessary(&self) -> bool {
         /// codegen optimisation:
         fn needs_update(reactivity: &RwLock<MemoInnerReactivity>) -> bool {
-            let sources = {
+            let (sources, subscriber) = {
                 let mut inner = reactivity.write().or_poisoned();
                 match inner.state {
                     MemoState::Clean => return false,
@@ -161,13 +161,16 @@ where
                     | MemoState::RunningDirty => return true,
                     MemoState::Check | MemoState::Checking => {
                         inner.state = MemoState::Checking;
-                        inner.sources.clone()
+                        (inner.sources.clone(), inner.any_subscriber.clone())
                     }
                 }
             };
-            let changed = (&sources).into_iter().any(|source| {
-                source.update_if_necessary()
-                    || reactivity.read().or_poisoned().state == MemoState::Dirty
+            let changed = subscriber.with_observer(|| {
+                (&sources).into_iter().any(|source| {
+                    source.update_if_necessary()
+                        || reactivity.read().or_poisoned().state
+                            == MemoState::Dirty
+                })
             });
             if !changed {
                 // No source changed. Only mark clean if no mark arrived

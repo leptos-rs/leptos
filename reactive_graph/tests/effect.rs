@@ -309,3 +309,41 @@ async fn async_render_effect_cleans_up_its_first_value_on_rerun() {
         })
         .await
 }
+
+#[cfg(feature = "effects")]
+#[tokio::test]
+async fn effect_reruns_when_reading_derived_memo_before_its_source() {
+    use imports::*;
+    use reactive_graph::computed::Memo;
+
+    _ = Executor::init_tokio();
+    let owner = Owner::new();
+    owner.set();
+    task::LocalSet::new()
+        .run_until(async {
+            let count = RwSignal::new(1);
+            let source = Memo::new(move |_| count.get());
+            let positive = Memo::new(move |_| source.get() > 0);
+
+            let seen = Arc::new(RwLock::new(0));
+            mem::forget(RenderEffect::new({
+                let seen = seen.clone();
+                move |_| {
+                    positive.get();
+                    *seen.write().unwrap() = source.get();
+                }
+            }));
+
+            Executor::tick().await;
+            assert_eq!(*seen.read().unwrap(), 1);
+
+            count.set(2);
+            Executor::tick().await;
+            assert_eq!(*seen.read().unwrap(), 2);
+
+            count.set(3);
+            Executor::tick().await;
+            assert_eq!(*seen.read().unwrap(), 3);
+        })
+        .await;
+}
