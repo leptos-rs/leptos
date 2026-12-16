@@ -165,9 +165,14 @@ impl Owner {
                 })
             })
             .unwrap_or((None, None));
+        let depth = parent
+            .as_ref()
+            .and_then(|parent| parent.upgrade())
+            .map_or(0, |parent| parent.read().or_poisoned().depth + 1);
         let this = Self {
             inner: Arc::new(RwLock::new(OwnerInner {
                 parent: parent.clone(),
+                depth,
                 nodes: Default::default(),
                 contexts: Default::default(),
                 cleanups: Default::default(),
@@ -202,6 +207,7 @@ impl Owner {
         let this = Self {
             inner: Arc::new(RwLock::new(OwnerInner {
                 parent: None,
+                depth: 0,
                 nodes: Default::default(),
                 contexts: Default::default(),
                 cleanups: Default::default(),
@@ -215,6 +221,10 @@ impl Owner {
         };
         this.set();
         this
+    }
+
+    pub(crate) fn depth(&self) -> usize {
+        self.inner.read().or_poisoned().depth
     }
 
     /// Returns the parent of this `Owner`, if any.
@@ -246,6 +256,7 @@ impl Owner {
         let child = Self {
             inner: Arc::new(RwLock::new(OwnerInner {
                 parent,
+                depth: inner.depth + 1,
                 nodes: Default::default(),
                 contexts: Default::default(),
                 cleanups: Default::default(),
@@ -320,6 +331,7 @@ impl Owner {
         Some(Owner {
             inner: Arc::new(RwLock::new(OwnerInner {
                 parent: Some(Arc::downgrade(&self.inner)),
+                depth: inner.depth + 1,
                 nodes,
                 contexts: Default::default(),
                 cleanups: Default::default(),
@@ -628,6 +640,8 @@ pub fn on_cleanup(fun: impl FnOnce() + Send + Sync + 'static) {
 #[derive(Default)]
 pub(crate) struct OwnerInner {
     pub parent: Option<Weak<RwLock<OwnerInner>>>,
+    /// How many ancestors this owner had when it was created.
+    depth: usize,
     nodes: Vec<NodeId>,
     pub contexts: FxHashMap<TypeId, Box<dyn Any + Send + Sync>>,
     pub cleanups: Vec<Box<dyn FnOnce() + Send + Sync>>,

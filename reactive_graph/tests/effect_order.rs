@@ -1,0 +1,108 @@
+#![cfg(feature = "effects")]
+
+use any_spawner::Executor;
+use reactive_graph::{
+    computed::Memo, effect::Effect, owner::Owner, signal::RwSignal, traits::*,
+};
+use std::{cell::Cell, rc::Rc};
+
+#[derive(Clone, Copy)]
+struct Page {
+    rows: RwSignal<Vec<u32>>,
+    count: Memo<usize>,
+    other: RwSignal<u32>,
+}
+
+// As in <For>, the list cleans up the row owner when row 1 disappears.
+// After that, the row's own effect should not run.
+fn check(
+    list_also_reads: impl Fn(Page) + 'static,
+    row_reads: impl Fn(Page) + 'static,
+    remove: impl FnOnce(Page),
+) {
+    _ = Executor::init_futures_executor();
+    let owner = Owner::new();
+    let page = owner.with(|| {
+        let rows = RwSignal::new(vec![1, 2]);
+        let count = Memo::new(move |_| rows.with(Vec::len));
+        // the memo subscribes to `rows` before the list does
+        count.get_untracked();
+        let other = RwSignal::new(0);
+        Page { rows, count, other }
+    });
+    let row = owner.child();
+
+    owner.with(|| {
+        let row = row.clone();
+        Effect::new(move |_| {
+            list_also_reads(page);
+            if !page.rows.with(|rows| rows.contains(&1)) {
+                row.cleanup();
+            }
+        });
+    });
+
+    let removed_row_ran = Rc::new(Cell::new(false));
+    row.with(|| {
+        let removed_row_ran = removed_row_ran.clone();
+        Effect::new(move |_| {
+            row_reads(page);
+            if !page.rows.with_untracked(|rows| rows.contains(&1)) {
+                removed_row_ran.set(true);
+            }
+        });
+    });
+    Executor::poll_local();
+
+    remove(page);
+    Executor::poll_local();
+    assert!(!removed_row_ran.get());
+}
+
+fn remove_row(page: Page) {
+    page.rows.write().retain(|row| *row != 1);
+}
+
+#[test]
+fn list_resubscribes_behind_its_row() {
+    check(
+        |page| {
+            page.other.get();
+        },
+        |page| {
+            page.rows.track();
+        },
+        |page| {
+            page.other.set(1);
+            Executor::poll_local();
+            remove_row(page);
+        },
+    );
+}
+
+// https://github.com/leptos-rs/leptos/discussions/4479
+#[test]
+fn row_reads_a_memo_older_than_the_list() {
+    check(
+        |_| {},
+        |page| {
+            page.count.get();
+        },
+        remove_row,
+    );
+}
+
+// https://github.com/leptos-rs/leptos/issues/3035
+#[test]
+fn row_is_notified_before_the_write_that_removes_it() {
+    check(
+        |_| {},
+        |page| {
+            page.other.get();
+        },
+        |page| {
+            page.other.set(1);
+            remove_row(page);
+        },
+    );
+}

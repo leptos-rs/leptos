@@ -1,12 +1,39 @@
 use core::sync::atomic::Ordering::Relaxed;
 use futures::{Stream, task::AtomicWaker};
 use std::{
+    cell::RefCell,
     fmt::Debug,
     hash::Hash,
     pin::Pin,
     sync::{Arc, Weak, atomic::AtomicBool},
     task::{Context, Poll},
+    thread::{self, ThreadId},
 };
+
+thread_local! {
+    /// Effects notified on this thread since an effect last ran on it.
+    ///
+    /// Only the first one is woken. When it is polled it wakes them all,
+    /// outermost owner first, because an outer effect may dispose an inner one.
+    static NOTIFIED: RefCell<Vec<(usize, Weak<Inner>)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// Wakes the notified effects in order. Returns whether `this` was one of them.
+fn wake_notified(this: &Weak<Inner>) -> bool {
+    // unavailable while the thread exits, when there is nothing left to wake
+    let mut notified = NOTIFIED.try_with(RefCell::take).unwrap_or_default();
+    // stable, so effects at the same depth keep their order
+    notified.sort_by_key(|(depth, _)| *depth);
+    let mut found = false;
+    for (_, inner) in notified {
+        found |= Weak::ptr_eq(&inner, this);
+        if let Some(inner) = inner.upgrade() {
+            inner.waker.wake();
+        }
+    }
+    found
+}
 
 #[derive(Debug)]
 pub(crate) struct Sender(Arc<Inner>);
@@ -18,6 +45,8 @@ pub(crate) struct Receiver(Weak<Inner>);
 struct Inner {
     waker: AtomicWaker,
     set: AtomicBool,
+    /// The thread a local effect runs on, and how many owners it is nested in.
+    local: Option<(ThreadId, usize)>,
 }
 
 impl Drop for Inner {
@@ -40,18 +69,51 @@ impl Drop for Inner {
 }
 
 pub fn channel() -> (Sender, Receiver) {
+    new_channel(None)
+}
+
+/// A channel for an effect that stays on this thread, nested in `depth` owners.
+pub fn local_channel(depth: usize) -> (Sender, Receiver) {
+    new_channel(Some((thread::current().id(), depth)))
+}
+
+fn new_channel(local: Option<(ThreadId, usize)>) -> (Sender, Receiver) {
     let inner = Arc::new(Inner {
         waker: AtomicWaker::new(),
         set: AtomicBool::new(false),
+        local,
     });
     let rx = Arc::downgrade(&inner);
     (Sender(inner), Receiver(rx))
 }
 
 impl Sender {
-    pub fn notify(&mut self) {
+    /// Marks the receiver as ready, without waking it.
+    pub fn set_ready(&self) {
         self.0.set.store(true, Relaxed);
+    }
+
+    pub fn notify(&mut self) {
+        self.set_ready();
+        if let Some((thread, depth)) = self.0.local
+            && thread == thread::current().id()
+        {
+            let first = NOTIFIED.with_borrow_mut(|notified| {
+                notified.push((depth, Arc::downgrade(&self.0)));
+                notified.len() == 1
+            });
+            if !first {
+                return;
+            }
+        }
         self.0.waker.wake();
+    }
+}
+
+impl Drop for Receiver {
+    fn drop(&mut self) {
+        // this may have been the effect that was going to wake the others
+        wake_notified(&self.0);
     }
 }
 
@@ -65,12 +127,17 @@ impl Stream for Receiver {
         if let Some(inner) = self.0.upgrade() {
             inner.waker.register(cx.waker());
 
+            if wake_notified(&self.0) {
+                return Poll::Pending;
+            }
+
             if inner.set.swap(false, Relaxed) {
                 Poll::Ready(Some(()))
             } else {
                 Poll::Pending
             }
         } else {
+            wake_notified(&self.0);
             Poll::Ready(None)
         }
     }

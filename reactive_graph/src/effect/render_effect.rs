@@ -1,5 +1,5 @@
 use crate::{
-    channel::channel,
+    channel::{channel, local_channel},
     effect::inner::EffectInner,
     graph::{
         AnySubscriber, ReactiveNode, SourceSet, Subscriber, ToAnySubscriber,
@@ -146,8 +146,8 @@ where
         // codegen optimisation:
         fn prep() -> (Owner, Arc<RwLock<EffectInner>>, crate::channel::Receiver)
         {
-            let (observer, rx) = channel();
             let owner = Owner::new();
+            let (observer, rx) = local_channel(owner.depth());
             let inner = Arc::new(RwLock::new(EffectInner {
                 dirty: false,
                 observer,
@@ -253,8 +253,8 @@ where
         // codegen optimisation:
         fn prep() -> (Owner, Arc<RwLock<EffectInner>>, crate::channel::Receiver)
         {
-            let (observer, rx) = channel();
             let owner = Owner::new();
+            let (observer, rx) = local_channel(owner.depth());
             let inner = Arc::new(RwLock::new(EffectInner {
                 dirty: false,
                 observer,
