@@ -22,6 +22,7 @@ fn check(
 ) {
     _ = Executor::init_futures_executor();
     let owner = Owner::new();
+    owner.set();
     let page = owner.with(|| {
         let rows = RwSignal::new(vec![1, 2]);
         let count = Memo::new(move |_| rows.with(Vec::len));
