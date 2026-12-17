@@ -435,9 +435,7 @@ where
     K: Debug + Send + Sync + PartialEq + Eq + Hash + 'static,
 {
     fn notify(&self) {
-        let trigger = self.get_trigger(self.path().into_iter().collect());
-        trigger.this.notify();
-        trigger.children.notify();
+        self.get_trigger(self.path().into_iter().collect()).notify();
     }
 }
 
@@ -789,9 +787,7 @@ where
     T::Value: Sized,
 {
     fn notify(&self) {
-        let trigger = self.get_trigger(self.path().into_iter().collect());
-        trigger.this.notify();
-        trigger.children.notify();
+        self.get_trigger(self.path().into_iter().collect()).notify();
     }
 }
 

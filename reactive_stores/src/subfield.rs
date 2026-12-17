@@ -188,9 +188,7 @@ where
 {
     #[track_caller]
     fn notify(&self) {
-        let trigger = self.get_trigger(self.path().into_iter().collect());
-        trigger.this.notify();
-        trigger.children.notify();
+        self.get_trigger(self.path().into_iter().collect()).notify();
     }
 }
 
