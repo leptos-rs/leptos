@@ -1,9 +1,8 @@
 use crate::{
-    channel::{Receiver, Sender, channel, local_channel},
+    channel::{Receiver, channel},
     effect::{EffectFunction, inner::EffectInner},
     graph::{
-        AnySubscriber, ReactiveNode, SourceSet, Subscriber, ToAnySubscriber,
-        WithObserver,
+        AnySubscriber, ReactiveNode, Subscriber, ToAnySubscriber, WithObserver,
     },
     owner::{ArenaItem, LocalStorage, Owner, Storage, SyncStorage},
     traits::Dispose,
@@ -92,22 +91,16 @@ impl<S> Dispose for Effect<S> {
     }
 }
 
-fn effect_base(
-    channel: impl FnOnce(usize) -> (Sender, Receiver),
-) -> (Receiver, Owner, Arc<RwLock<EffectInner>>) {
-    let owner = Owner::new();
-    let (observer, rx) = channel(owner.depth());
+fn effect_base(local: bool) -> (Receiver, Owner, Arc<RwLock<EffectInner>>) {
+    let (mut observer, rx) = channel();
 
     // spawn the effect asynchronously
-    // we'll mark it ready so it runs on the next tick,
+    // we'll notify once so it runs on the next tick,
     // to register observed values
-    observer.set_ready();
+    observer.notify();
 
-    let inner = Arc::new(RwLock::new(EffectInner {
-        dirty: true,
-        observer,
-        sources: SourceSet::new(),
-    }));
+    let owner = Owner::new();
+    let inner = EffectInner::new(observer, true, local.then(|| owner.depth()));
 
     (rx, owner, inner)
 }
@@ -172,7 +165,7 @@ impl Effect<LocalStorage> {
         T: 'static,
     {
         let inner = cfg!(feature = "effects").then(|| {
-            let (mut rx, owner, inner) = effect_base(local_channel);
+            let (mut rx, owner, inner) = effect_base(true);
             let value = Arc::new(RwLock::new(None::<T>));
             let mut first_run = true;
 
@@ -322,7 +315,7 @@ impl Effect<LocalStorage> {
         T: 'static,
     {
         let inner = cfg!(feature = "effects").then(|| {
-            let (mut rx, owner, inner) = effect_base(local_channel);
+            let (mut rx, owner, inner) = effect_base(true);
             let mut first_run = true;
             let dep_value = Arc::new(RwLock::new(None::<D>));
             let watch_value = Arc::new(RwLock::new(None::<T>));
@@ -408,7 +401,7 @@ impl Effect<SyncStorage> {
     where
         T: Send + Sync + 'static,
     {
-        let (mut rx, owner, inner) = effect_base(|_| channel());
+        let (mut rx, owner, inner) = effect_base(false);
         let mut first_run = true;
         let value = Arc::new(RwLock::new(None::<T>));
 
@@ -459,7 +452,7 @@ impl Effect<SyncStorage> {
         D: Send + Sync + 'static,
         T: Send + Sync + 'static,
     {
-        let (mut rx, owner, inner) = effect_base(|_| channel());
+        let (mut rx, owner, inner) = effect_base(false);
         let mut first_run = true;
         let dep_value = Arc::new(RwLock::new(None::<D>));
         let watch_value = Arc::new(RwLock::new(None::<T>));

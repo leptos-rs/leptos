@@ -357,13 +357,15 @@ where
     S: Notify,
 {
     fn drop(&mut self) {
-        // first, drop the inner guard
-        drop(self.guard.take());
+        crate::effect::batch_local_effects(|| {
+            // first, drop the inner guard
+            drop(self.guard.take());
 
-        // then, notify about a change
-        if let Some(triggerable) = self.triggerable.as_ref() {
-            triggerable.notify();
-        }
+            // then, notify about a change
+            if let Some(triggerable) = self.triggerable.as_ref() {
+                triggerable.notify();
+            }
+        });
     }
 }
 

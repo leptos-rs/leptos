@@ -10,4 +10,5 @@ mod render_effect;
 pub use effect::*;
 pub use effect_function::*;
 pub use immediate::*;
+pub use inner::batch_local_effects;
 pub use render_effect::*;

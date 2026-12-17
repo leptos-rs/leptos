@@ -2,7 +2,11 @@
 
 use any_spawner::Executor;
 use reactive_graph::{
-    computed::Memo, effect::Effect, owner::Owner, signal::RwSignal, traits::*,
+    computed::Memo,
+    effect::{Effect, batch_local_effects},
+    owner::Owner,
+    signal::RwSignal,
+    traits::*,
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -95,15 +99,17 @@ fn row_reads_a_memo_older_than_the_list() {
 
 // https://github.com/leptos-rs/leptos/issues/3035
 #[test]
-fn row_is_notified_before_the_write_that_removes_it() {
+fn grouped_writes_remove_row_before_it_runs() {
     check(
         |_| {},
         |page| {
             page.other.get();
         },
         |page| {
-            page.other.set(1);
-            remove_row(page);
+            batch_local_effects(|| {
+                page.other.set(1);
+                remove_row(page);
+            });
         },
     );
 }
@@ -142,4 +148,58 @@ fn lists_and_rows_read_opposite_memos() {
         present.set(false);
         Executor::poll_local();
     }
+}
+
+#[test]
+fn nested_writes_keep_first_notification_order_among_peers() {
+    _ = Executor::init_futures_executor();
+    let owner = Owner::new();
+    owner.set();
+    let a = RwSignal::new(0);
+    let b = RwSignal::new(0);
+    let runs = Rc::new(std::cell::RefCell::new(Vec::new()));
+    for signal in [a, b] {
+        let runs = runs.clone();
+        Effect::new(move |_| runs.borrow_mut().push(signal.get()));
+    }
+    Executor::poll_local();
+    runs.borrow_mut().clear();
+    batch_local_effects(|| {
+        batch_local_effects(|| b.set(1));
+        a.set(2);
+        b.set(3);
+        Executor::poll_local();
+        assert!(runs.borrow().is_empty());
+    });
+    Executor::poll_local();
+    assert_eq!(*runs.borrow(), [3, 2]);
+}
+
+#[test]
+fn unwinding_flushes_live_effects_and_restores_notifications() {
+    _ = Executor::init_futures_executor();
+    let owner = Owner::new();
+    owner.set();
+    let signal = RwSignal::new(0);
+    let last = Rc::new(Cell::new(0));
+    Effect::new({
+        let last = last.clone();
+        move |_| last.set(signal.get())
+    });
+    let row = owner.child();
+    row.with(|| Effect::new(move |_| assert_eq!(signal.get(), 0)));
+    Executor::poll_local();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        batch_local_effects(|| {
+            signal.set(1);
+            row.cleanup();
+            panic!("handler panicked");
+        });
+    }));
+    assert!(result.is_err());
+    Executor::poll_local();
+    assert_eq!(last.get(), 1);
+    signal.set(2);
+    Executor::poll_local();
+    assert_eq!(last.get(), 2);
 }

@@ -1,9 +1,8 @@
 use crate::{
-    channel::{channel, local_channel},
+    channel::channel,
     effect::inner::EffectInner,
     graph::{
-        AnySubscriber, ReactiveNode, SourceSet, Subscriber, ToAnySubscriber,
-        WithObserver,
+        AnySubscriber, ReactiveNode, Subscriber, ToAnySubscriber, WithObserver,
     },
     owner::Owner,
 };
@@ -146,13 +145,9 @@ where
         // codegen optimisation:
         fn prep() -> (Owner, Arc<RwLock<EffectInner>>, crate::channel::Receiver)
         {
+            let (observer, rx) = channel();
             let owner = Owner::new();
-            let (observer, rx) = local_channel(owner.depth());
-            let inner = Arc::new(RwLock::new(EffectInner {
-                dirty: false,
-                observer,
-                sources: SourceSet::new(),
-            }));
+            let inner = EffectInner::new(observer, false, Some(owner.depth()));
             (owner, inner, rx)
         }
 
@@ -253,13 +248,9 @@ where
         // codegen optimisation:
         fn prep() -> (Owner, Arc<RwLock<EffectInner>>, crate::channel::Receiver)
         {
+            let (observer, rx) = channel();
             let owner = Owner::new();
-            let (observer, rx) = local_channel(owner.depth());
-            let inner = Arc::new(RwLock::new(EffectInner {
-                dirty: false,
-                observer,
-                sources: SourceSet::new(),
-            }));
+            let inner = EffectInner::new(observer, false, Some(owner.depth()));
             (owner, inner, rx)
         }
 
@@ -349,11 +340,7 @@ where
             let (observer, mut rx) = channel();
             let value = Arc::new(RwLock::new(None::<T>));
             let owner = Owner::new();
-            let inner = Arc::new(RwLock::new(EffectInner {
-                dirty: false,
-                observer,
-                sources: SourceSet::new(),
-            }));
+            let inner = EffectInner::new(observer, false, None);
 
             let initial_value = owner
                 .with(|| inner.to_any_subscriber().with_observer(|| fun(None)));
