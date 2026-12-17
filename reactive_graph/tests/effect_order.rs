@@ -5,7 +5,7 @@ use reactive_graph::{
     computed::Memo,
     effect::{Effect, batch_local_effects},
     owner::Owner,
-    signal::RwSignal,
+    signal::{ArcTrigger, RwSignal},
     traits::*,
 };
 use std::{cell::Cell, rc::Rc};
@@ -114,10 +114,22 @@ fn grouped_writes_remove_row_before_it_runs() {
     );
 }
 
-// Each memo feeds one list and the other list's row. Even with both
-// lists subscribed first, finishing either branch wakes a row too soon.
 #[test]
 fn lists_and_rows_read_opposite_memos() {
+    check_opposite_memos(|present| present.set(false));
+}
+
+#[test]
+fn direct_signal_notification_orders_effects_across_memos() {
+    check_opposite_memos(|present| {
+        *present.write_untracked() = false;
+        present.notify();
+    });
+}
+
+// Each memo feeds one list and the other list's row. Even with both
+// lists subscribed first, finishing either branch wakes a row too soon.
+fn check_opposite_memos(remove: impl Fn(RwSignal<bool>)) {
     _ = Executor::init_futures_executor();
     let root = Owner::new();
     root.set();
@@ -145,9 +157,30 @@ fn lists_and_rows_read_opposite_memos() {
             row.with(|| Effect::new(move |_| assert!(other.get())));
         }
         Executor::poll_local();
-        present.set(false);
+        remove(present);
         Executor::poll_local();
     }
+}
+
+#[test]
+fn trigger_notifies_list_before_row() {
+    let trigger = ArcTrigger::new();
+    let list = trigger.clone();
+    let row = trigger.clone();
+    check(
+        move |page| {
+            list.track();
+            page.other.track();
+        },
+        move |_| row.track(),
+        |page| {
+            // Resubscribe the list behind its row.
+            page.other.set(1);
+            Executor::poll_local();
+            page.rows.write_untracked().retain(|row| *row != 1);
+            trigger.notify();
+        },
+    );
 }
 
 #[test]
@@ -202,4 +235,19 @@ fn unwinding_flushes_live_effects_and_restores_notifications() {
     signal.set(2);
     Executor::poll_local();
     assert_eq!(last.get(), 2);
+}
+
+#[test]
+fn notifying_several_triggers_groups_their_effects() {
+    let list = ArcTrigger::new();
+    let row = ArcTrigger::new();
+    let triggers = vec![row.clone(), list.clone()];
+    check(
+        move |_| list.track(),
+        move |_| row.track(),
+        |page| {
+            page.rows.write_untracked().retain(|row| *row != 1);
+            triggers.notify();
+        },
+    );
 }
