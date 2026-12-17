@@ -107,3 +107,39 @@ fn row_is_notified_before_the_write_that_removes_it() {
         },
     );
 }
+
+// Each memo feeds one list and the other list's row. Even with both
+// lists subscribed first, finishing either branch wakes a row too soon.
+#[test]
+fn lists_and_rows_read_opposite_memos() {
+    _ = Executor::init_futures_executor();
+    let root = Owner::new();
+    root.set();
+    for reverse in [false, true] {
+        let present = RwSignal::new(true);
+        let a = Memo::new(move |_| present.get());
+        let b = Memo::new(move |_| present.get());
+        if reverse {
+            b.get_untracked();
+        }
+        a.get_untracked();
+        b.get_untracked();
+
+        let rows = [root.child(), root.child()];
+        for (list, row) in [a, b].into_iter().zip(&rows) {
+            let row = row.clone();
+            Effect::new(move |_| {
+                if !list.get() {
+                    row.cleanup();
+                }
+            });
+        }
+        Executor::poll_local();
+        for (other, row) in [b, a].into_iter().zip(&rows) {
+            row.with(|| Effect::new(move |_| assert!(other.get())));
+        }
+        Executor::poll_local();
+        present.set(false);
+        Executor::poll_local();
+    }
+}
