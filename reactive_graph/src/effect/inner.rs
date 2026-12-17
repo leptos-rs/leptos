@@ -5,9 +5,12 @@ use crate::{
         ToAnySubscriber,
     },
 };
+use indexmap::IndexMap;
 use or_poisoned::OrPoisoned;
+use rustc_hash::FxHasher;
 use std::{
     cell::RefCell,
+    hash::BuildHasherDefault,
     sync::{Arc, RwLock, Weak},
     thread::{self, ThreadId},
 };
@@ -76,10 +79,15 @@ struct LocalEffect {
     thread: ThreadId,
     depth: usize,
     effect: Weak<RwLock<EffectInner>>,
-    pending: bool,
 }
 
-type Pending = Vec<(usize, Weak<RwLock<EffectInner>>)>;
+// The weak reference keeps the allocation address unique until the batch
+// is dropped. Deduplication ends with the batch, even if a waker panics.
+type Pending = IndexMap<
+    usize,
+    (usize, Weak<RwLock<EffectInner>>),
+    BuildHasherDefault<FxHasher>,
+>;
 
 thread_local! {
     static PENDING: RefCell<Option<Pending>> = const { RefCell::new(None) };
@@ -100,28 +108,28 @@ impl EffectInner {
                     thread: thread::current().id(),
                     depth,
                     effect: weak.clone(),
-                    pending: false,
                 }),
             })
         })
     }
 
     fn notify(&mut self) {
-        if let Some(local) = &mut self.local
+        if let Some(local) = &self.local
             && local.thread == thread::current().id()
+            && PENDING
+                .try_with(|slot| {
+                    let mut slot = slot.borrow_mut();
+                    let Some(effects) = slot.as_mut() else {
+                        return false;
+                    };
+                    effects
+                        .entry(local.effect.as_ptr() as usize)
+                        .or_insert_with(|| (local.depth, local.effect.clone()));
+                    true
+                })
+                .unwrap_or(false)
         {
-            if local.pending {
-                return;
-            }
-            let _ = PENDING.try_with(|slot| {
-                if let Some(effects) = slot.borrow_mut().as_mut() {
-                    effects.push((local.depth, local.effect.clone()));
-                    local.pending = true;
-                }
-            });
-            if local.pending {
-                return;
-            }
+            return;
         }
         self.observer.notify();
     }
@@ -136,14 +144,10 @@ pub fn batch_local_effects<T>(f: impl FnOnce() -> T) -> T {
     impl Drop for Flush {
         fn drop(&mut self) {
             let mut effects = PENDING.with(RefCell::take).unwrap();
-            effects.sort_by_key(|(depth, _)| *depth);
-            for (_, weak) in effects {
+            effects.sort_by(|_, a, _, b| a.0.cmp(&b.0));
+            for (_, weak) in effects.into_values() {
                 if let Some(effect) = weak.upgrade() {
-                    let mut effect = effect.write().or_poisoned();
-                    if let Some(local) = &mut effect.local {
-                        local.pending = false;
-                    }
-                    effect.observer.notify();
+                    effect.write().or_poisoned().observer.notify();
                 }
             }
         }
@@ -152,11 +156,49 @@ pub fn batch_local_effects<T>(f: impl FnOnce() -> T) -> T {
     let _flush = PENDING.try_with(|slot| {
         let mut pending = slot.borrow_mut();
         if pending.is_none() {
-            *pending = Some(Vec::new());
+            *pending = Some(Pending::default());
             Some(Flush)
         } else {
             None
         }
     });
     f()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::channel::channel;
+    use futures::{FutureExt, Stream, StreamExt};
+    use std::{
+        panic::{AssertUnwindSafe, catch_unwind},
+        pin::Pin,
+        task::{Context, Wake, Waker},
+    };
+
+    #[test]
+    fn interrupted_flush_does_not_suppress_later_notifications() {
+        struct PanicOnWake;
+        impl Wake for PanicOnWake {
+            fn wake(self: Arc<Self>) {
+                panic!("interrupted flush");
+            }
+        }
+        let (sender, mut first_rx) = channel();
+        let first = EffectInner::new(sender, false, Some(0));
+        let (sender, mut second_rx) = channel();
+        let second = EffectInner::new(sender, false, Some(1));
+        let waker = Waker::from(Arc::new(PanicOnWake));
+        let mut cx = Context::from_waker(&waker);
+        assert!(Pin::new(&mut first_rx).poll_next(&mut cx).is_pending());
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            batch_local_effects(|| {
+                first.mark_dirty();
+                second.mark_dirty();
+            });
+        }));
+        assert!(result.is_err());
+        batch_local_effects(|| second.mark_dirty());
+        assert_eq!(second_rx.next().now_or_never(), Some(Some(())));
+    }
 }
