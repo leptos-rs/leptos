@@ -105,6 +105,7 @@ fn effect_base() -> (Receiver, Owner, Arc<RwLock<EffectInner>>) {
         dirty: true,
         observer,
         sources: SourceSet::new(),
+        owner: owner.downgrade(),
     }));
 
     (rx, owner, inner)
@@ -180,6 +181,9 @@ impl Effect<LocalStorage> {
 
                 async move {
                     while rx.next().await.is_some() {
+                        let Some(_run) = owner.effect_ready(&subscriber) else {
+                            continue;
+                        };
                         if !owner.paused()
                             && (subscriber.with_observer(|| {
                                 subscriber.update_if_necessary()
@@ -332,6 +336,9 @@ impl Effect<LocalStorage> {
 
                 async move {
                     while rx.next().await.is_some() {
+                        let Some(_run) = owner.effect_ready(&subscriber) else {
+                            continue;
+                        };
                         if !owner.paused()
                             && (subscriber.with_observer(|| {
                                 subscriber.update_if_necessary()
@@ -416,6 +423,9 @@ impl Effect<SyncStorage> {
 
             async move {
                 while rx.next().await.is_some() {
+                    let Some(_run) = owner.effect_ready(&subscriber) else {
+                        continue;
+                    };
                     if !owner.paused()
                         && (subscriber
                             .with_observer(|| subscriber.update_if_necessary())
@@ -470,6 +480,9 @@ impl Effect<SyncStorage> {
 
                 async move {
                     while rx.next().await.is_some() {
+                        let Some(_run) = owner.effect_ready(&subscriber) else {
+                            continue;
+                        };
                         if !owner.paused()
                             && (subscriber.with_observer(|| {
                                 subscriber.update_if_necessary()

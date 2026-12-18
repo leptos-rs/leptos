@@ -4,6 +4,7 @@ use crate::{
         AnySource, AnySubscriber, ReactiveNode, SourceSet, Subscriber,
         ToAnySubscriber,
     },
+    owner::WeakOwner,
 };
 use or_poisoned::OrPoisoned;
 use std::sync::{Arc, RwLock, Weak};
@@ -14,6 +15,24 @@ pub struct EffectInner {
     pub(crate) dirty: bool,
     pub(crate) observer: Sender,
     pub(crate) sources: SourceSet,
+    pub(crate) owner: WeakOwner,
+}
+
+impl EffectInner {
+    fn notify(&mut self) {
+        if let Some(owner) = self.owner.upgrade() {
+            owner.set_effect_pending();
+        }
+        self.observer.notify()
+    }
+}
+
+impl Drop for EffectInner {
+    fn drop(&mut self) {
+        if let Some(owner) = self.owner.upgrade() {
+            owner.effect_disposed();
+        }
+    }
 }
 
 impl ToAnySubscriber for Arc<RwLock<EffectInner>> {
@@ -46,13 +65,13 @@ impl ReactiveNode for RwLock<EffectInner> {
     }
 
     fn mark_check(&self) {
-        self.write().or_poisoned().observer.notify()
+        self.write().or_poisoned().notify()
     }
 
     fn mark_dirty(&self) {
         let mut lock = self.write().or_poisoned();
         lock.dirty = true;
-        lock.observer.notify()
+        lock.notify()
     }
 }
 
