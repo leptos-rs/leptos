@@ -318,6 +318,10 @@ fn flush() {
     let _unschedule = Unschedule;
     if let Some(remote) = REMOTE.with_borrow(Weak::upgrade) {
         remote.drop_runners();
+        // A remote notification may have arrived after the relay scheduled
+        // this flush, but before the executor polls it again.
+        let notified = mem::take(&mut *remote.notified.lock().or_poisoned());
+        QUEUE.with(|queue| queue.effects.borrow_mut().extend(notified));
     }
     while let Some((_, effect)) =
         QUEUE.with(|queue| queue.effects.borrow_mut().pop_first())

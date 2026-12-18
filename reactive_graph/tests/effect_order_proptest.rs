@@ -599,6 +599,43 @@ fn single_write_on_newest_first_executor() {
     });
 }
 
+#[test]
+fn remote_parent_notification_precedes_already_scheduled_child() {
+    on_stepper(Order::Fifo, |tasks| {
+        let root = Owner::new();
+        root.set();
+        let present = ArcRwSignal::new(true);
+        let selection = RwSignal::new(0);
+        let row = root.child();
+        Effect::new({
+            let present = present.clone();
+            let row = row.clone();
+            move |_| {
+                if !present.get() {
+                    row.cleanup();
+                }
+            }
+        });
+        row.with(|| {
+            Effect::new({
+                let present = present.clone();
+                move |_| {
+                    selection.track();
+                    assert!(present.get_untracked());
+                }
+            });
+        });
+        Executor::poll_local();
+
+        selection.set(1);
+        assert!(tasks.poll_one()); // relay schedules the flush
+        std::thread::spawn(move || present.set(false)).join().unwrap();
+        Executor::poll_local();
+        root.cleanup();
+        Executor::poll_local();
+    });
+}
+
 // Effects under four owners (root, a above b, and c) that, while running,
 // create effects above, beside or below themselves, dispose effects and
 // owners, write, pause and resume; their cleanups create effects or write.
