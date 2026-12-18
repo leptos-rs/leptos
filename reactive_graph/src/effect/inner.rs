@@ -199,38 +199,36 @@ struct Remote {
 
 impl Remote {
     fn current() -> Arc<Self> {
-        REMOTE.with_borrow_mut(|current| {
-            if let Some(remote) = current.upgrade() {
-                return remote;
+        if let Some(remote) = REMOTE.with_borrow(Weak::upgrade) {
+            return remote;
+        }
+        let remote = Arc::new(Remote {
+            thread: thread::current().id(),
+            waker: AtomicWaker::new(),
+            live: AtomicUsize::new(0),
+            notified: Default::default(),
+            dropped: Default::default(),
+        });
+        REMOTE.with_borrow_mut(|current| *current = Arc::downgrade(&remote));
+        struct RelayGuard(Arc<Remote>);
+        impl Drop for RelayGuard {
+            fn drop(&mut self) {
+                _ = REMOTE.try_with(|current| {
+                    let mut current = current.borrow_mut();
+                    if current.as_ptr() == Arc::as_ptr(&self.0) {
+                        *current = Weak::new();
+                    }
+                });
+                _ = QUEUE.try_with(|queue| queue.requested.set(false));
             }
-            let remote = Arc::new(Remote {
-                thread: thread::current().id(),
-                waker: AtomicWaker::new(),
-                live: AtomicUsize::new(0),
-                notified: Default::default(),
-                dropped: Default::default(),
-            });
-            *current = Arc::downgrade(&remote);
-            struct RelayGuard(Arc<Remote>);
-            impl Drop for RelayGuard {
-                fn drop(&mut self) {
-                    _ = REMOTE.try_with(|current| {
-                        let mut current = current.borrow_mut();
-                        if current.as_ptr() == Arc::as_ptr(&self.0) {
-                            *current = Weak::new();
-                        }
-                    });
-                    _ = QUEUE.try_with(|queue| queue.requested.set(false));
-                }
-            }
-            let guard = RelayGuard(remote.clone());
-            let relay_remote = remote.clone();
-            Executor::spawn_local(async move {
-                let _guard = guard;
-                relay_remote.relay().await;
-            });
-            remote
-        })
+        }
+        let guard = RelayGuard(remote.clone());
+        let relay_remote = remote.clone();
+        Executor::spawn_local(async move {
+            let _guard = guard;
+            relay_remote.relay().await;
+        });
+        remote
     }
 
     async fn relay(self: Arc<Self>) {

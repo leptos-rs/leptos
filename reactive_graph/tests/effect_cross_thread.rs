@@ -57,6 +57,36 @@ async fn settle() {
 }
 
 #[test]
+fn failed_spawn_does_not_panic_again_during_unwind() {
+    within_two_seconds(|| {
+        _ = Executor::init_tokio();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let result = runtime.block_on(async {
+            // Tokio rejects spawn_local outside a LocalSet.
+            std::panic::catch_unwind(|| Effect::new(|| {}))
+        });
+        assert!(result.is_err());
+
+        let local = LocalSet::new();
+        runtime.block_on(local.run_until(async {
+            let owner = Owner::new();
+            owner.set();
+            let ran = Rc::new(Cell::new(false));
+            Effect::new({
+                let ran = ran.clone();
+                move || ran.set(true)
+            });
+            settle().await;
+            assert!(ran.get());
+            owner.cleanup();
+        }));
+        runtime.block_on(local);
+    });
+}
+
+#[test]
 fn write_on_another_thread_runs_local_effect_on_its_own_thread() {
     on_local_set(async || {
         let owner = Owner::new();
