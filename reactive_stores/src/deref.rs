@@ -127,7 +127,9 @@ where
     <S::Value as Deref>::Target: Sized + 'static,
 {
     fn notify(&self) {
-        self.get_trigger(self.path().into_iter().collect()).notify();
+        let trigger = self.get_trigger(self.path().into_iter().collect());
+        trigger.this.notify();
+        trigger.children.notify();
     }
 }
 impl<S> Track for DerefedField<S>

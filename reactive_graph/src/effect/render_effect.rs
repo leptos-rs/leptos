@@ -143,15 +143,16 @@ where
         hot_fn_ptr: CurrentHotPtr,
     ) -> Self {
         // codegen optimisation:
-        fn prep() -> (Owner, Arc<RwLock<EffectInner>>, crate::channel::Receiver)
-        {
-            let (observer, rx) = channel();
+        fn prep() -> (Owner, Arc<RwLock<EffectInner>>) {
             let owner = Owner::new();
-            let inner = EffectInner::new(observer, false, Some(owner.depth()));
-            (owner, inner, rx)
+            #[cfg(feature = "effects")]
+            let inner = EffectInner::new_local(owner.depth(), false);
+            #[cfg(not(feature = "effects"))]
+            let inner = EffectInner::new(channel().0, false);
+            (owner, inner)
         }
 
-        let (owner, inner, mut rx) = prep();
+        let (owner, inner) = prep();
 
         let value = Arc::new(RwLock::new(None::<T>));
 
@@ -159,7 +160,6 @@ where
         {
             let _ = initial_value;
             let _ = owner;
-            let _ = &mut rx;
             let _ = fun;
         }
 
@@ -214,25 +214,22 @@ where
                 owner.with(|| subscriber.with_observer(|| fun(initial_value))),
             );
 
-            any_spawner::Executor::spawn_local({
+            inner.write().or_poisoned().set_local_run({
                 let value = Arc::clone(&value);
 
-                async move {
-                    while rx.next().await.is_some() {
-                        if !owner.paused()
-                            && subscriber.with_observer(|| {
-                                subscriber.update_if_necessary()
-                            })
-                        {
-                            subscriber.clear_sources(&subscriber);
+                move || {
+                    if !owner.paused()
+                        && subscriber
+                            .with_observer(|| subscriber.update_if_necessary())
+                    {
+                        subscriber.clear_sources(&subscriber);
 
-                            let old_value =
-                                mem::take(&mut *value.write().or_poisoned());
-                            let new_value = owner.with_deferred_cleanup(|| {
-                                subscriber.with_observer(|| fun(old_value))
-                            });
-                            *value.write().or_poisoned() = Some(new_value);
-                        }
+                        let old_value =
+                            mem::take(&mut *value.write().or_poisoned());
+                        let new_value = owner.with_deferred_cleanup(|| {
+                            subscriber.with_observer(|| fun(old_value))
+                        });
+                        *value.write().or_poisoned() = Some(new_value);
                     }
                 }
             });
@@ -246,15 +243,16 @@ where
         initial_value: Pin<Box<dyn Future<Output = T>>>,
     ) -> Self {
         // codegen optimisation:
-        fn prep() -> (Owner, Arc<RwLock<EffectInner>>, crate::channel::Receiver)
-        {
-            let (observer, rx) = channel();
+        fn prep() -> (Owner, Arc<RwLock<EffectInner>>) {
             let owner = Owner::new();
-            let inner = EffectInner::new(observer, false, Some(owner.depth()));
-            (owner, inner, rx)
+            #[cfg(feature = "effects")]
+            let inner = EffectInner::new_local(owner.depth(), false);
+            #[cfg(not(feature = "effects"))]
+            let inner = EffectInner::new(channel().0, false);
+            (owner, inner)
         }
 
-        let (owner, inner, mut rx) = prep();
+        let (owner, inner) = prep();
 
         let value = Arc::new(RwLock::new(None::<T>));
 
@@ -262,7 +260,6 @@ where
         {
             drop(initial_value);
             let _ = owner;
-            let _ = &mut rx;
             let _ = &mut fun;
         }
 
@@ -280,28 +277,27 @@ where
                 .await;
             *value.write().or_poisoned() = Some(initial);
 
-            any_spawner::Executor::spawn_local({
+            inner.write().or_poisoned().set_local_run({
                 let value = Arc::clone(&value);
 
-                async move {
-                    while rx.next().await.is_some() {
-                        if !owner.paused()
-                            && subscriber.with_observer(|| {
-                                subscriber.update_if_necessary()
-                            })
-                        {
-                            subscriber.clear_sources(&subscriber);
+                move || {
+                    if !owner.paused()
+                        && subscriber
+                            .with_observer(|| subscriber.update_if_necessary())
+                    {
+                        subscriber.clear_sources(&subscriber);
 
-                            let old_value =
-                                mem::take(&mut *value.write().or_poisoned());
-                            let new_value = owner.with_deferred_cleanup(|| {
-                                subscriber.with_observer(|| fun(old_value))
-                            });
-                            *value.write().or_poisoned() = Some(new_value);
-                        }
+                        let old_value =
+                            mem::take(&mut *value.write().or_poisoned());
+                        let new_value = owner.with_deferred_cleanup(|| {
+                            subscriber.with_observer(|| fun(old_value))
+                        });
+                        *value.write().or_poisoned() = Some(new_value);
                     }
                 }
             });
+            // catches notifications that arrived while awaiting the initial value
+            inner.mark_check();
         }
 
         RenderEffect { value, inner }
@@ -340,7 +336,7 @@ where
             let (observer, mut rx) = channel();
             let value = Arc::new(RwLock::new(None::<T>));
             let owner = Owner::new();
-            let inner = EffectInner::new(observer, false, None);
+            let inner = EffectInner::new(observer, false);
 
             let initial_value = owner
                 .with(|| inner.to_any_subscriber().with_observer(|| fun(None)));

@@ -308,15 +308,6 @@ impl StoreFieldTrigger {
     }
 }
 
-impl Notify for StoreFieldTrigger {
-    fn notify(&self) {
-        reactive_graph::effect::batch_local_effects(|| {
-            self.this.notify();
-            self.children.notify();
-        });
-    }
-}
-
 impl TriggerMap {
     fn get_or_insert(&mut self, key: StorePath) -> StoreFieldTrigger {
         if let Some(trigger) = self.0.get(&key) {
@@ -703,7 +694,9 @@ impl<T: 'static> Track for ArcStore<T> {
 
 impl<T: 'static> Notify for ArcStore<T> {
     fn notify(&self) {
-        self.get_trigger(self.path().into_iter().collect()).notify();
+        let trigger = self.get_trigger(self.path().into_iter().collect());
+        trigger.this.notify();
+        trigger.children.notify();
     }
 }
 

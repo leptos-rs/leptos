@@ -71,11 +71,9 @@ impl AsSubscriberSet for ArcTrigger {
 
 impl Notify for Vec<ArcTrigger> {
     fn notify(&self) {
-        crate::effect::batch_local_effects(|| {
-            for trigger in self {
-                trigger.notify();
-            }
-        });
+        for trigger in self {
+            trigger.notify();
+        }
     }
 }
 

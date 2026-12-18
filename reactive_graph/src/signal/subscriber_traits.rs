@@ -9,7 +9,6 @@
 //! these characteristics.
 
 use crate::{
-    effect::batch_local_effects,
     graph::{
         AnySource, AnySubscriber, ReactiveNode, Source, SubscriberSet,
         ToAnySource,
@@ -22,14 +21,6 @@ use std::{
     borrow::Borrow,
     sync::{Arc, RwLock, Weak},
 };
-
-fn notify_subscribers(subs: impl IntoIterator<Item = AnySubscriber>) {
-    batch_local_effects(|| {
-        for sub in subs {
-            sub.mark_dirty();
-        }
-    });
-}
 
 pub(crate) trait AsSubscriberSet {
     type Output: Borrow<RwLock<SubscriberSet>>;
@@ -65,7 +56,9 @@ impl<T: AsSubscriberSet + DefinedAt> ReactiveNode for T {
     fn mark_subscribers_check(&self) {
         if let Some(inner) = self.as_subscriber_set() {
             let subs = inner.borrow().read().unwrap().clone();
-            notify_subscribers(subs);
+            for sub in subs {
+                sub.mark_dirty();
+            }
         }
     }
 
@@ -129,7 +122,9 @@ impl ReactiveNode for RwLock<SubscriberSet> {
 
     fn mark_subscribers_check(&self) {
         let subs = self.write().unwrap().take();
-        notify_subscribers(subs);
+        for sub in subs {
+            sub.mark_dirty();
+        }
     }
 
     fn update_if_necessary(&self) -> bool {

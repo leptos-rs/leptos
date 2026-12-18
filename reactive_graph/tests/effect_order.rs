@@ -3,7 +3,7 @@
 use any_spawner::Executor;
 use reactive_graph::{
     computed::Memo,
-    effect::{Effect, batch_local_effects},
+    effect::Effect,
     owner::Owner,
     signal::{ArcTrigger, RwSignal},
     traits::*,
@@ -106,10 +106,8 @@ fn grouped_writes_remove_row_before_it_runs() {
             page.other.get();
         },
         |page| {
-            batch_local_effects(|| {
-                page.other.set(1);
-                remove_row(page);
-            });
+            page.other.set(1);
+            remove_row(page);
         },
     );
 }
@@ -184,7 +182,7 @@ fn trigger_notifies_list_before_row() {
 }
 
 #[test]
-fn nested_writes_keep_first_notification_order_among_peers() {
+fn writes_in_one_tick_run_each_effect_once_in_creation_order() {
     _ = Executor::init_futures_executor();
     let owner = Owner::new();
     owner.set();
@@ -197,19 +195,16 @@ fn nested_writes_keep_first_notification_order_among_peers() {
     }
     Executor::poll_local();
     runs.borrow_mut().clear();
-    batch_local_effects(|| {
-        batch_local_effects(|| b.set(1));
-        a.set(2);
-        b.set(3);
-        Executor::poll_local();
-        assert!(runs.borrow().is_empty());
-    });
+    b.set(1);
+    a.set(2);
+    b.set(3);
+    assert!(runs.borrow().is_empty());
     Executor::poll_local();
-    assert_eq!(*runs.borrow(), [3, 2]);
+    assert_eq!(*runs.borrow(), [2, 3]);
 }
 
 #[test]
-fn unwinding_flushes_live_effects_and_restores_notifications() {
+fn unwinding_writer_leaves_live_effects_and_notifications_working() {
     _ = Executor::init_futures_executor();
     let owner = Owner::new();
     owner.set();
@@ -223,11 +218,9 @@ fn unwinding_flushes_live_effects_and_restores_notifications() {
     row.with(|| Effect::new(move |_| assert_eq!(signal.get(), 0)));
     Executor::poll_local();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        batch_local_effects(|| {
-            signal.set(1);
-            row.cleanup();
-            panic!("handler panicked");
-        });
+        signal.set(1);
+        row.cleanup();
+        panic!("handler panicked");
     }));
     assert!(result.is_err());
     Executor::poll_local();
@@ -235,6 +228,46 @@ fn unwinding_flushes_live_effects_and_restores_notifications() {
     signal.set(2);
     Executor::poll_local();
     assert_eq!(last.get(), 2);
+}
+
+// An effect that panics mid-flush must not stop the effects queued after
+// it, nor later flushes.
+#[test]
+fn interrupted_flush_does_not_suppress_later_notifications() {
+    _ = Executor::init_futures_executor();
+    let owner = Owner::new();
+    owner.set();
+    let signal = RwSignal::new(0);
+    let panicking_runs = Rc::new(Cell::new(0));
+    Effect::new({
+        let panicking_runs = panicking_runs.clone();
+        move |_| {
+            panicking_runs.set(panicking_runs.get() + 1);
+            if signal.get() == 1 {
+                panic!("effect panicked");
+            }
+        }
+    });
+    let last = Rc::new(Cell::new(0));
+    let row = owner.child();
+    row.with(|| {
+        let last = last.clone();
+        Effect::new(move |_| last.set(signal.get()))
+    });
+    Executor::poll_local();
+    signal.set(1);
+    let result = std::panic::catch_unwind(Executor::poll_local);
+    assert!(result.is_err());
+    assert_eq!(panicking_runs.get(), 2);
+    Executor::poll_local();
+    assert_eq!(last.get(), 1);
+    signal.set(2);
+    Executor::poll_local();
+    assert_eq!(last.get(), 2);
+    signal.set(1);
+    Executor::poll_local();
+    assert_eq!(last.get(), 1);
+    assert_eq!(panicking_runs.get(), 2, "the panicked effect ran again");
 }
 
 #[test]

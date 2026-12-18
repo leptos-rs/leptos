@@ -240,9 +240,7 @@ where
             let ev = E::EventType::from(ev);
 
             #[cfg(feature = "reactive_graph")]
-            self.owner.with(|| {
-                reactive_graph::effect::batch_local_effects(|| cb.invoke(ev))
-            });
+            self.owner.with(|| cb.invoke(ev));
             #[cfg(not(feature = "reactive_graph"))]
             cb.invoke(ev);
         }) as Box<dyn FnMut(crate::renderer::types::Event)>;
@@ -285,9 +283,7 @@ where
             let ev = E::EventType::from(ev);
 
             #[cfg(feature = "reactive_graph")]
-            self.owner.with(|| {
-                reactive_graph::effect::batch_local_effects(|| cb.invoke(ev))
-            });
+            self.owner.with(|| cb.invoke(ev));
             #[cfg(not(feature = "reactive_graph"))]
             cb.invoke(ev);
         }) as Box<dyn FnMut(crate::renderer::types::Event)>;

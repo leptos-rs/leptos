@@ -7,7 +7,6 @@ use crate::{
     owner::{ArenaItem, LocalStorage, Owner, Storage, SyncStorage},
     traits::Dispose,
 };
-use any_spawner::Executor;
 use futures::StreamExt;
 use or_poisoned::OrPoisoned;
 use std::{
@@ -91,7 +90,7 @@ impl<S> Dispose for Effect<S> {
     }
 }
 
-fn effect_base(local: bool) -> (Receiver, Owner, Arc<RwLock<EffectInner>>) {
+fn effect_base() -> (Receiver, Owner, Arc<RwLock<EffectInner>>) {
     let (mut observer, rx) = channel();
 
     // spawn the effect asynchronously
@@ -100,9 +99,21 @@ fn effect_base(local: bool) -> (Receiver, Owner, Arc<RwLock<EffectInner>>) {
     observer.notify();
 
     let owner = Owner::new();
-    let inner = EffectInner::new(observer, true, local.then(|| owner.depth()));
+    let inner = EffectInner::new(observer, true);
 
     (rx, owner, inner)
+}
+
+fn local_effect_base<R: FnMut() + 'static>(
+    run: impl FnOnce(Owner, AnySubscriber) -> R,
+) -> Arc<RwLock<EffectInner>> {
+    let owner = Owner::new();
+    let inner = EffectInner::new_local(owner.depth(), true);
+    let run = run(owner, inner.to_any_subscriber());
+    inner.write().or_poisoned().set_local_run(run);
+    // runs on the next tick, to register observed values
+    inner.mark_check();
+    inner
 }
 
 #[cfg(debug_assertions)]
@@ -165,33 +176,26 @@ impl Effect<LocalStorage> {
         T: 'static,
     {
         let inner = cfg!(feature = "effects").then(|| {
-            let (mut rx, owner, inner) = effect_base(true);
-            let value = Arc::new(RwLock::new(None::<T>));
-            let mut first_run = true;
+            let inner = local_effect_base(|owner, subscriber| {
+                let mut value = None::<T>;
+                let mut first_run = true;
 
-            Executor::spawn_local({
-                let value = Arc::clone(&value);
-                let subscriber = inner.to_any_subscriber();
+                move || {
+                    if !owner.paused()
+                        && (subscriber
+                            .with_observer(|| subscriber.update_if_necessary())
+                            || first_run)
+                    {
+                        first_run = false;
+                        subscriber.clear_sources(&subscriber);
 
-                async move {
-                    while rx.next().await.is_some() {
-                        if !owner.paused()
-                            && (subscriber.with_observer(|| {
-                                subscriber.update_if_necessary()
-                            }) || first_run)
-                        {
-                            first_run = false;
-                            subscriber.clear_sources(&subscriber);
-
-                            let old_value =
-                                mem::take(&mut *value.write().or_poisoned());
-                            let new_value = owner.with_cleanup(|| {
-                                subscriber.with_observer(|| {
-                                    run_in_effect_scope(|| fun.run(old_value))
-                                })
-                            });
-                            *value.write().or_poisoned() = Some(new_value);
-                        }
+                        let old_value = value.take();
+                        let new_value = owner.with_cleanup(|| {
+                            subscriber.with_observer(|| {
+                                run_in_effect_scope(|| fun.run(old_value))
+                            })
+                        });
+                        value = Some(new_value);
                     }
                 }
             });
@@ -315,52 +319,37 @@ impl Effect<LocalStorage> {
         T: 'static,
     {
         let inner = cfg!(feature = "effects").then(|| {
-            let (mut rx, owner, inner) = effect_base(true);
-            let mut first_run = true;
-            let dep_value = Arc::new(RwLock::new(None::<D>));
-            let watch_value = Arc::new(RwLock::new(None::<T>));
+            let inner = local_effect_base(|owner, subscriber| {
+                let mut first_run = true;
+                let mut dep_value = None::<D>;
+                let mut watch_value = None::<T>;
 
-            Executor::spawn_local({
-                let dep_value = Arc::clone(&dep_value);
-                let watch_value = Arc::clone(&watch_value);
-                let subscriber = inner.to_any_subscriber();
+                move || {
+                    if !owner.paused()
+                        && (subscriber
+                            .with_observer(|| subscriber.update_if_necessary())
+                            || first_run)
+                    {
+                        subscriber.clear_sources(&subscriber);
 
-                async move {
-                    while rx.next().await.is_some() {
-                        if !owner.paused()
-                            && (subscriber.with_observer(|| {
-                                subscriber.update_if_necessary()
-                            }) || first_run)
-                        {
-                            subscriber.clear_sources(&subscriber);
+                        let old_dep_value = dep_value.take();
+                        let new_dep_value = owner.with_cleanup(|| {
+                            subscriber.with_observer(&mut dependency_fn)
+                        });
 
-                            let old_dep_value = mem::take(
-                                &mut *dep_value.write().or_poisoned(),
-                            );
-                            let new_dep_value = owner.with_cleanup(|| {
-                                subscriber.with_observer(&mut dependency_fn)
-                            });
+                        let old_watch_value = watch_value.take();
 
-                            let old_watch_value = mem::take(
-                                &mut *watch_value.write().or_poisoned(),
-                            );
-
-                            if immediate || !first_run {
-                                let new_watch_value = handler(
-                                    &new_dep_value,
-                                    old_dep_value.as_ref(),
-                                    old_watch_value,
-                                );
-
-                                *watch_value.write().or_poisoned() =
-                                    Some(new_watch_value);
-                            }
-
-                            *dep_value.write().or_poisoned() =
-                                Some(new_dep_value);
-
-                            first_run = false;
+                        if immediate || !first_run {
+                            watch_value = Some(handler(
+                                &new_dep_value,
+                                old_dep_value.as_ref(),
+                                old_watch_value,
+                            ));
                         }
+
+                        dep_value = Some(new_dep_value);
+
+                        first_run = false;
                     }
                 }
             });
@@ -401,7 +390,7 @@ impl Effect<SyncStorage> {
     where
         T: Send + Sync + 'static,
     {
-        let (mut rx, owner, inner) = effect_base(false);
+        let (mut rx, owner, inner) = effect_base();
         let mut first_run = true;
         let value = Arc::new(RwLock::new(None::<T>));
 
@@ -452,7 +441,7 @@ impl Effect<SyncStorage> {
         D: Send + Sync + 'static,
         T: Send + Sync + 'static,
     {
-        let (mut rx, owner, inner) = effect_base(false);
+        let (mut rx, owner, inner) = effect_base();
         let mut first_run = true;
         let dep_value = Arc::new(RwLock::new(None::<D>));
         let watch_value = Arc::new(RwLock::new(None::<T>));

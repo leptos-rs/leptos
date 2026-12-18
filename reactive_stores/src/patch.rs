@@ -155,11 +155,9 @@ impl PatchNotifications {
     }
 
     fn notify(self) {
-        reactive_graph::effect::batch_local_effects(|| {
-            self.collections.notify();
-            self.collection_ancestors.notify();
-            self.values.notify();
-        });
+        self.collections.notify();
+        self.collection_ancestors.notify();
+        self.values.notify();
     }
 }
 
