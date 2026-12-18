@@ -3,6 +3,9 @@ use leptos::prelude::*;
 use leptos_router::components::Outlet;
 use leptos_router::components::ParentRoute;
 use leptos_router::components::Route;
+use leptos_router::components::Router;
+use leptos_router::components::Routes;
+use leptos_router::hooks::use_navigate;
 use leptos_router::path;
 use leptos_router::MatchNestedRoutes;
 use std::cell::RefCell;
@@ -10,8 +13,9 @@ use std::cell::RefCell;
 // https://github.com/leptos-rs/leptos/pull/5075
 //
 // A navigation to a page in a new layout holds the previous page until the
-// page has loaded, as it does for a page in the layout on screen. The pages
-// wait for gates that buttons release.
+// page has loaded, as it does for a page in the layout on screen, and a
+// navigation away from the fallback holds the fallback. The pages wait for
+// gates that buttons release.
 
 #[component]
 pub fn Routes5075() -> impl MatchNestedRoutes + Clone {
@@ -24,6 +28,7 @@ pub fn Routes5075() -> impl MatchNestedRoutes + Clone {
                     <Route path=path!("other") view=|| view! { <Gated5075 name="other"/> }/>
                 </ParentRoute>
             </ParentRoute>
+            <Route path=path!("fallback/*any") view=Router5075/>
         </ParentRoute>
     }
     .into_inner()
@@ -42,6 +47,47 @@ fn Links5075() -> impl IntoView {
         <p>"is_routing: " <span id="is_routing">{move || is_routing.get().to_string()}</span></p>
         <Outlet/>
     }
+}
+
+// a router of its own, mounted in the browser, which starts on its fallback
+#[component]
+fn Router5075() -> impl IntoView {
+    let (mounted, set_mounted) = signal(false);
+    let (is_routing, set_is_routing) = signal(false);
+    let fallback = || view! { <p id="result">"not found"</p> };
+    view! {
+        <button id="mount" on:click=move |_| set_mounted.set(true)>"mount"</button>
+        <button id="release-page" on:click=|_| release("page")>"release-page"</button>
+        <button id="release-other" on:click=|_| release("other")>"release-other"</button>
+        <p>"is_routing: " <span id="is_routing">{move || is_routing.get().to_string()}</span></p>
+        <Show when=move || mounted.get()>
+            <Router base="/5075/fallback" set_is_routing>
+                <Navigate5075/>
+                <Routes fallback>
+                    <Route path=path!("page") view=|| view! { <Gated5075 name="page"/> }/>
+                    <ParentRoute path=path!("layout") view=Layout5075>
+                        <Route path=path!("other") view=|| view! { <Gated5075 name="other"/> }/>
+                    </ParentRoute>
+                </Routes>
+            </Router>
+        </Show>
+    }
+}
+
+// buttons that navigate, as a router mounted in another one does not follow
+// links
+#[component]
+fn Navigate5075() -> impl IntoView {
+    let navigate = use_navigate();
+    ["page", "layout/other"].map(|path| {
+        let navigate = navigate.clone();
+        let id = format!("to-{}", path.replace('/', "-"));
+        view! {
+            <button id=id on:click=move |_| navigate(&format!("/{path}"), Default::default())>
+                {path}
+            </button>
+        }
+    })
 }
 
 #[component]

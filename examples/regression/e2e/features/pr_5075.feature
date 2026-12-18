@@ -33,3 +33,39 @@ Feature: Check that PR 5075 does not regress
 		Then I see result has the text other
 		And I see is_routing has the text false
 		And I see the path is /5075/links/layout/other
+
+	Scenario: <Routes> holds the fallback until the new page has loaded
+		Given I load the path /5075/fallback
+		When I wait 500ms
+		And I click the button mount
+		And I wait 200ms
+		Then I see result has the text not found
+		When I click the button to-page
+		And I wait 200ms
+		Then I see is_routing has the text true
+		And I see result has the text not found
+		When I click the button release-page
+		And I wait 200ms
+		Then I see result has the text page
+		And I see is_routing has the text false
+
+	Scenario: <Routes> shows the newest of two navigations away from the fallback
+		Given I load the path /5075/fallback
+		When I wait 500ms
+		And I click the button mount
+		And I wait 200ms
+		And I click the button to-page
+		And I wait 200ms
+		And I click the button to-layout-other
+		And I wait 200ms
+		Then I see is_routing has the text true
+		And I see result has the text not found
+		When I click the button release-page
+		And I wait 200ms
+		Then I see is_routing has the text true
+		And I see result has the text not found
+		When I click the button release-other
+		And I wait 200ms
+		Then I see result has the text other
+		And I see layout has the text layout
+		And I see is_routing has the text false

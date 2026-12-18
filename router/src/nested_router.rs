@@ -84,6 +84,8 @@ where
     outer_owner: Owner,
     // how many navigations have occurred
     navigation: Rc<Cell<u64>>,
+    // ends the choice of the view that replaces the fallback
+    held_choice: Option<AbortHandle>,
 }
 
 impl<Loc, Defs, FalFn, Fal> Render for NestedRoutesView<Loc, Defs, FalFn>
@@ -176,6 +178,7 @@ where
             view,
             outer_owner,
             navigation,
+            held_choice: None,
         }
     }
 
@@ -200,6 +203,9 @@ where
         *state.current_url.write_untracked() = url_snapshot;
         let navigation_id = state.navigation.get() + 1;
         state.navigation.set(navigation_id);
+        if let Some(held_choice) = state.held_choice.take() {
+            held_choice.abort();
+        }
 
         match new_match {
             None => {
@@ -228,7 +234,12 @@ where
                 }
 
                 let mut preloaders = Vec::new();
-                let mut full_loaders = Vec::new();
+                let mut full_loaders: Vec<FullLoader> = Vec::new();
+                // the fallback (or the first load, if it is still pending)
+                // stays on screen until the new view has been chosen
+                let top_level_shown =
+                    matches!(state.view.borrow().state, EitherOf3::C(_));
+                let hold = !top_level_shown && self.set_is_routing.is_some();
                 let different_level = route.rebuild_nested_route(
                     &self.current_url.read_untracked(),
                     self.base,
@@ -248,12 +259,79 @@ where
                     .unwrap_or(false);
                 // a navigation that only changes params has no preloads
                 let reuses_every_outlet = preloaders.is_empty();
+                let held = hold.then(|| {
+                    let (held_choice, registration) = AbortHandle::new_pair();
+                    state.held_choice = Some(held_choice);
+                    let (shown_tx, shown_rx) = oneshot::channel::<()>();
+                    full_loaders.push(Box::pin(async move {
+                        _ = shown_rx.await;
+                        Ok(())
+                    }));
+                    (
+                        state.outlets[0].clone(),
+                        Rc::clone(&state.view),
+                        Rc::clone(&state.navigation),
+                        self.outer_owner.clone(),
+                        shown_tx,
+                        registration,
+                    )
+                });
                 Executor::spawn_local(async move {
                     let loaded = join_all(preloaders)
                         .await
                         .into_iter()
                         .flatten()
                         .collect::<Vec<_>>();
+                    if let Some((
+                        outlet,
+                        view,
+                        navigation,
+                        outer_owner,
+                        shown,
+                        registration,
+                    )) = held
+                    {
+                        let chosen = Abortable::new(
+                            {
+                                let outlet = outlet.clone();
+                                let router = outer_owner.downgrade();
+                                async move {
+                                    *outlet.ahead.lock().or_poisoned() =
+                                        Ahead::Open(Some(router));
+                                    outlet.choose_ahead().await;
+                                }
+                            },
+                            registration,
+                        );
+                        // a later navigation shows its own view instead
+                        if chosen.await.is_ok() {
+                            let show = move || {
+                                // a later navigation may have started while a
+                                // view transition waited to show this one
+                                if navigation.get() != navigation_id {
+                                    return;
+                                }
+                                EitherOf3::<(), OwnedView<Fal>, AnyView>::C(
+                                    top_level_outlet(
+                                        std::slice::from_ref(&outlet),
+                                        &outer_owner,
+                                    ),
+                                )
+                                .rebuild(&mut *view.borrow_mut());
+                                _ = shown.send(());
+                            };
+                            if self.transition {
+                                start_view_transition(
+                                    different_level,
+                                    is_back,
+                                    show,
+                                );
+                            } else {
+                                show();
+                            }
+                            return;
+                        }
+                    }
                     // a later navigation may have replaced or removed every
                     // outlet this one loaded, which leaves nothing to show
                     if reuses_every_outlet
@@ -291,8 +369,9 @@ where
                 });
 
                 // if the top-level outlet is not rendered yet (fallback, or
-                // the initial load was still pending), show the view instead
-                if !matches!(state.view.borrow().state, EitherOf3::C(_)) {
+                // the initial load was still pending), show the view instead,
+                // unless it is held until the view has been chosen
+                if !top_level_shown && !hold {
                     EitherOf3::<(), OwnedView<Fal>, AnyView>::C(
                         top_level_outlet(&state.outlets, &self.outer_owner),
                     )
@@ -548,6 +627,7 @@ where
             view,
             outer_owner,
             navigation: Default::default(),
+            held_choice: None,
         }
     }
 
@@ -608,6 +688,7 @@ where
             view,
             outer_owner,
             navigation: Default::default(),
+            held_choice: None,
         }
     }
 
@@ -805,12 +886,21 @@ impl ChildRoute {
     }
 
     /// Chooses the view of the `<Outlet/>` that a newly chosen view has
-    /// created, and the views below it, each in an async transition.
+    /// created, and the views below it.
+    async fn choose_ahead(self) {
+        let outlet = self.0.lock().or_poisoned().clone();
+        if let Some(outlet) = outlet {
+            outlet.choose_ahead().await;
+        }
+    }
+}
+
+impl RouteContext {
+    /// Chooses the view of this outlet for the renderer that has left its owner
+    /// in `ahead`, and the views below it, each in an async transition.
     fn choose_ahead(self) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        let outlet = self;
         Box::pin(async move {
-            let Some(outlet) = self.0.lock().or_poisoned().clone() else {
-                return;
-            };
             let in_outlet = {
                 let mut ahead = outlet.ahead.lock().or_poisoned();
                 // another choice of the view above may have taken it
@@ -1468,7 +1558,7 @@ fn retain_data_owner(view_owner: &Owner, data_owner: &Owner) {
 }
 
 fn top_level_outlet(outlets: &[RouteContext], outer_owner: &Owner) -> AnyView {
-    let outlet = outlets.first().unwrap();
+    let outlet = outlets.first().unwrap().clone();
     let child = outlet.child.clone();
     let view_fn = outlet.view_fn.clone();
     let trigger = outlet.trigger.clone();
@@ -1478,6 +1568,9 @@ fn top_level_outlet(outlets: &[RouteContext], outer_owner: &Owner) -> AnyView {
         let outer_owner = outer_owner.clone();
         OwnedView::new(move || {
             trigger.track();
+            if let Some(view) = outlet.take_ahead(&outer_owner) {
+                return view;
+            }
             let mut view_fn = view_fn.lock().or_poisoned();
             Suspend::new(view_fn(outer_owner.child()))
         })
