@@ -152,6 +152,7 @@ where
                 dirty: false,
                 observer,
                 sources: SourceSet::new(),
+                owner: owner.downgrade(),
             }));
             (owner, inner, rx)
         }
@@ -224,6 +225,9 @@ where
 
                 async move {
                     while rx.next().await.is_some() {
+                        let Some(_run) = owner.effect_ready(&subscriber) else {
+                            continue;
+                        };
                         if !owner.paused()
                             && subscriber.with_observer(|| {
                                 subscriber.update_if_necessary()
@@ -259,6 +263,7 @@ where
                 dirty: false,
                 observer,
                 sources: SourceSet::new(),
+                owner: owner.downgrade(),
             }));
             (owner, inner, rx)
         }
@@ -294,6 +299,9 @@ where
 
                 async move {
                     while rx.next().await.is_some() {
+                        let Some(_run) = owner.effect_ready(&subscriber) else {
+                            continue;
+                        };
                         if !owner.paused()
                             && subscriber.with_observer(|| {
                                 subscriber.update_if_necessary()
@@ -353,6 +361,7 @@ where
                 dirty: false,
                 observer,
                 sources: SourceSet::new(),
+                owner: owner.downgrade(),
             }));
 
             let initial_value = owner
@@ -365,6 +374,9 @@ where
 
                 async move {
                     while rx.next().await.is_some() {
+                        let Some(_run) = owner.effect_ready(&subscriber) else {
+                            continue;
+                        };
                         if !owner.paused()
                             && subscriber.with_observer(|| {
                                 subscriber.update_if_necessary()
