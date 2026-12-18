@@ -857,8 +857,10 @@ where
         // storing a view in a signal would mean we need to keep a copy stored in the signal and
         // require that we can clone it out
         let trigger = ArcTrigger::new();
+        // sent by the first view function call to choose the view: an
+        // <Outlet/> created again drops its choice
         let (chosen_tx, chosen) = oneshot::channel();
-        let chosen_tx = Mutex::new(Some(chosen_tx));
+        let chosen_tx = Arc::new(Mutex::new(Some(chosen_tx)));
 
         // add this outlet to the end of the outlet stack used for diffing
         let outlet = RouteContext {
@@ -917,7 +919,7 @@ where
                         *route_owner.lock().or_poisoned() =
                             Some(owner_where_used.clone());
                         retain_data_owner(&owner_where_used, &data_owner);
-                        let chosen_tx = chosen_tx.lock().or_poisoned().take();
+                        let chosen_tx = Arc::clone(&chosen_tx);
                         let view = view.clone();
                         let child = child.clone();
                         let params = params.clone();
@@ -936,7 +938,9 @@ where
                                         ScopedFuture::new(view.choose()),
                                     );
                                     let view = view.await;
-                                    if let Some(tx) = chosen_tx {
+                                    if let Some(tx) =
+                                        chosen_tx.lock().or_poisoned().take()
+                                    {
                                         _ = tx.send(());
                                     }
                                     let view = MatchedRoute(
@@ -1083,10 +1087,12 @@ where
                         current.params.clone(),
                     );
 
+                    // sent by the first view function call to choose the
+                    // view: an <Outlet/> created again drops its choice
                     let (full_tx, full_rx) = oneshot::channel();
-                    let full_tx = Mutex::new(Some(full_tx));
+                    let full_tx = Arc::new(Mutex::new(Some(full_tx)));
                     let (chosen_tx, chosen) = oneshot::channel();
-                    let chosen_tx = Mutex::new(Some(chosen_tx));
+                    let chosen_tx = Arc::new(Mutex::new(Some(chosen_tx)));
                     current.chosen = chosen.shared();
                     let (full_abort, registration) = AbortHandle::new_pair();
                     *current.full_abort.lock().or_poisoned() = Some(full_abort);
@@ -1140,10 +1146,8 @@ where
                                         &data_owner,
                                     );
                                     let view = view.clone();
-                                    let full_tx =
-                                        full_tx.lock().or_poisoned().take();
-                                    let chosen_tx =
-                                        chosen_tx.lock().or_poisoned().take();
+                                    let full_tx = Arc::clone(&full_tx);
+                                    let chosen_tx = Arc::clone(&chosen_tx);
                                     let child = child.clone();
                                     let params =
                                         params_including_parents.clone();
@@ -1171,10 +1175,16 @@ where
 
                                         let view = view.await;
 
-                                        if let Some(tx) = chosen_tx {
+                                        if let Some(tx) = chosen_tx
+                                            .lock()
+                                            .or_poisoned()
+                                            .take()
+                                        {
                                             _ = tx.send(());
                                         }
-                                        if let Some(tx) = full_tx {
+                                        if let Some(tx) =
+                                            full_tx.lock().or_poisoned().take()
+                                        {
                                             _ = tx.send(prev_owner);
                                         }
                                         owner_where_used.with(|| {

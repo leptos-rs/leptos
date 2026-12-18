@@ -25,6 +25,7 @@ use crate::pr_5031::Routes5031;
 use crate::pr_5036::Routes5036;
 use crate::pr_5042::Routes5042;
 use crate::pr_5060::Routes5060;
+use crate::pr_5072::Routes5072;
 use leptos::prelude::*;
 use leptos_meta::MetaTags;
 use leptos_meta::*;
@@ -91,6 +92,7 @@ pub fn App() -> impl IntoView {
                     <Routes5052/>
                     <Routes5054/>
                     <Routes5060/>
+                    <Routes5072/>
                 </Routes>
             </main>
         </Router>
@@ -141,6 +143,7 @@ fn HomePage() -> impl IntoView {
                 <li><a href="/5060/nested">"5060-nested"</a></li>
                 <li><a href="/5060/flat">"5060-flat"</a></li>
                 <li><a href="/5060/recreated/1/posts">"5060-recreated"</a></li>
+                <li><a href="/5072/1/posts">"5072"</a></li>
             </ul>
         </nav>
     }
