@@ -13,27 +13,33 @@ use reactive_graph::{
 };
 use std::{
     cell::Cell,
+    mem,
     rc::Rc,
     sync::{Arc, Mutex, mpsc},
+    task::Poll,
     thread::{self, ThreadId},
     time::Duration,
 };
 use tokio::task::LocalSet;
 
-fn within_two_seconds(test: impl FnOnce() + Send + 'static) {
+// Returns once the test's thread has exited.
+fn within_two_seconds<T: Send + 'static>(
+    test: impl FnOnce() -> T + Send + 'static,
+) -> T {
     let (done, finished) = mpsc::channel();
     let worker = thread::spawn(move || {
-        test();
-        _ = done.send(());
+        _ = done.send(test());
     });
-    if finished.recv_timeout(Duration::from_secs(2)).is_err() {
+    let Ok(result) = finished.recv_timeout(Duration::from_secs(2)) else {
         if worker.is_finished()
             && let Err(panic) = worker.join()
         {
             std::panic::resume_unwind(panic);
         }
         panic!("a local task outlived the effects");
-    }
+    };
+    worker.join().unwrap();
+    result
 }
 
 // Runs `test` on a LocalSet and then awaits the LocalSet itself, which only
@@ -299,4 +305,200 @@ fn later_local_set(busy: usize, yields: usize, await_first: bool) {
         }));
         runtime.block_on(second);
     });
+}
+
+// Two effects that keep notifying each other leave other local tasks their
+// turn.
+#[test]
+fn effects_notifying_each_other_do_not_starve_other_tasks() {
+    on_local_set(async || {
+        let owner = Owner::new();
+        owner.set();
+        let ping = ArcRwSignal::new(0u32);
+        let pong = ArcRwSignal::new(0u32);
+        let stop = Rc::new(Cell::new(false));
+        let runs = Rc::new(Cell::new(0));
+        for (from, to) in [(ping.clone(), pong.clone()), (pong, ping)] {
+            let stop = stop.clone();
+            let runs = runs.clone();
+            Effect::new(move |_| {
+                runs.set(runs.get() + 1);
+                let value = from.get();
+                if !stop.get() {
+                    to.set(value + 1);
+                }
+            });
+        }
+        // Needs several turns. Unlike `yield_now`, which defers its wakeup
+        // until the scheduler parks, it is requeued at once.
+        Executor::spawn_local({
+            let stop = stop.clone();
+            async move {
+                for _ in 0..3 {
+                    let mut yielded = false;
+                    std::future::poll_fn(|cx| {
+                        if mem::replace(&mut yielded, true) {
+                            return Poll::Ready(());
+                        }
+                        cx.waker().wake_by_ref();
+                        Poll::Pending
+                    })
+                    .await;
+                }
+                stop.set(true);
+            }
+        });
+        while !stop.get() {
+            tokio::task::yield_now().await;
+        }
+        // one flush pass per turn
+        assert!(runs.get() <= 4 * 1024, "{} runs", runs.get());
+        settle().await;
+        owner.cleanup();
+    });
+}
+
+// Hostile executor lifecycles: LocalSets are created and dropped around
+// effects, writes from this and other threads, and RenderEffects dropped
+// on other threads, also after this thread has exited.
+#[derive(Debug, Clone, Copy)]
+enum Op {
+    NewLocalSet,
+    DropLocalSet,
+    CreateEffect { render: bool },
+    WriteLocal,
+    WriteRemote,
+    DropEffectOffThread(usize),
+    PollLocalSet,
+}
+
+enum Handle {
+    Effect(Owner),
+    Render(RenderEffect<()>),
+}
+
+fn hostile_lifecycle(ops: Vec<Op>, outlive_thread: bool) {
+    let leftovers = within_two_seconds(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        _ = Executor::init_tokio();
+        let root = Owner::new();
+        root.set();
+        let signal = ArcRwSignal::new(0);
+        let mut local = None::<LocalSet>;
+        // whether the relay runs on `local`, if any effect is live
+        let mut relayed = false;
+        let mut effects = Vec::<(Rc<Cell<Option<i32>>>, Option<Handle>)>::new();
+        for op in ops.iter().copied() {
+            match op {
+                Op::NewLocalSet => {
+                    local = Some(LocalSet::new());
+                    relayed = false;
+                }
+                Op::DropLocalSet => {
+                    local = None;
+                    relayed = false;
+                }
+                Op::CreateEffect { render } => {
+                    let Some(local) = &local else { continue };
+                    let _local = local.enter();
+                    let seen = Rc::new(Cell::new(None));
+                    let run = {
+                        let seen = seen.clone();
+                        let signal = signal.clone();
+                        move |_| seen.set(Some(signal.get()))
+                    };
+                    let handle = if render {
+                        Handle::Render(RenderEffect::new(run))
+                    } else {
+                        let owner = root.child();
+                        owner.with(|| Effect::new(run));
+                        Handle::Effect(owner)
+                    };
+                    relayed = true;
+                    effects.push((seen, Some(handle)));
+                }
+                Op::WriteLocal => signal.update(|value| *value += 1),
+                Op::WriteRemote => {
+                    let signal = signal.clone();
+                    thread::spawn(move || signal.update(|value| *value += 1))
+                        .join()
+                        .unwrap();
+                }
+                Op::DropEffectOffThread(index) => {
+                    let Some((_, handle)) = effects.get_mut(index % ops.len())
+                    else {
+                        continue;
+                    };
+                    match handle.take() {
+                        Some(Handle::Render(effect)) => {
+                            thread::spawn(move || drop(effect)).join().unwrap()
+                        }
+                        Some(Handle::Effect(owner)) => owner.cleanup(),
+                        None => {}
+                    }
+                }
+                Op::PollLocalSet => {
+                    let Some(local) = &local else { continue };
+                    runtime.block_on(local.run_until(settle()));
+                    if relayed {
+                        let latest = signal.get_untracked();
+                        for (index, (seen, handle)) in
+                            effects.iter().enumerate()
+                        {
+                            if handle.is_some() {
+                                assert_eq!(seen.get(), Some(latest), "{index}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut leftovers = Vec::new();
+        for (_, handle) in effects {
+            match handle {
+                Some(Handle::Render(effect)) if outlive_thread => {
+                    leftovers.push(effect)
+                }
+                Some(Handle::Render(effect)) => drop(effect),
+                Some(Handle::Effect(owner)) => owner.cleanup(),
+                None => {}
+            }
+        }
+        if !outlive_thread {
+            root.cleanup();
+            if let Some(local) = local {
+                runtime.block_on(local);
+            }
+        }
+        leftovers
+    });
+    drop(leftovers);
+}
+
+#[test]
+fn hostile_executor_lifecycles() {
+    let op = prop_oneof![
+        2 => Just(Op::NewLocalSet),
+        1 => Just(Op::DropLocalSet),
+        3 => any::<bool>().prop_map(|render| Op::CreateEffect { render }),
+        2 => Just(Op::WriteLocal),
+        2 => Just(Op::WriteRemote),
+        2 => (0..24usize).prop_map(Op::DropEffectOffThread),
+        3 => Just(Op::PollLocalSet),
+    ];
+    let case = (proptest::collection::vec(op, 1..=24), any::<bool>());
+    let mut runner = TestRunner::new(Config {
+        cases: 128,
+        failure_persistence: None,
+        ..Config::default()
+    });
+    let result = runner.run(&case, |(ops, outlive_thread)| {
+        hostile_lifecycle(ops, outlive_thread);
+        Ok(())
+    });
+    if let Err(e) = result {
+        panic!("{e}");
+    }
 }

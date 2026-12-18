@@ -629,7 +629,57 @@ fn remote_parent_notification_precedes_already_scheduled_child() {
 
         selection.set(1);
         assert!(tasks.poll_one()); // relay schedules the flush
-        std::thread::spawn(move || present.set(false)).join().unwrap();
+        std::thread::spawn(move || present.set(false))
+            .join()
+            .unwrap();
+        Executor::poll_local();
+        root.cleanup();
+        Executor::poll_local();
+    });
+}
+
+// The parent is notified from another thread while the flush runs an
+// earlier effect, and still runs before the child queued behind it.
+#[test]
+fn remote_parent_notification_mid_flush_precedes_queued_child() {
+    on_stepper(Order::Fifo, |_| {
+        let root = Owner::new();
+        root.set();
+        let present = ArcRwSignal::new(true);
+        let selection = RwSignal::new(0);
+        let row = root.child();
+        Effect::new({
+            let present = present.clone();
+            let row = row.clone();
+            move |_| {
+                if !present.get() {
+                    row.cleanup();
+                }
+            }
+        });
+        Effect::new({
+            let present = present.clone();
+            move |_| {
+                if selection.get() == 1 {
+                    let present = present.clone();
+                    std::thread::spawn(move || present.set(false))
+                        .join()
+                        .unwrap();
+                }
+            }
+        });
+        row.with(|| {
+            Effect::new({
+                let present = present.clone();
+                move |_| {
+                    selection.track();
+                    assert!(present.get_untracked());
+                }
+            });
+        });
+        Executor::poll_local();
+
+        selection.set(1);
         Executor::poll_local();
         root.cleanup();
         Executor::poll_local();

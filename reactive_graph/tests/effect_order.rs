@@ -1,6 +1,6 @@
 #![cfg(feature = "effects")]
 
-use any_spawner::Executor;
+use any_spawner::{CustomExecutor, Executor, PinnedFuture, PinnedLocalFuture};
 use reactive_graph::{
     computed::Memo,
     effect::Effect,
@@ -8,7 +8,16 @@ use reactive_graph::{
     signal::{ArcTrigger, RwSignal},
     traits::*,
 };
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    mem,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Wake, Waker},
+};
 
 #[derive(Clone, Copy)]
 struct Page {
@@ -283,4 +292,80 @@ fn notifying_several_triggers_groups_their_effects() {
             triggers.notify();
         },
     );
+}
+
+// Polls each task inside `spawn_local`, and again on `poll_local` once any
+// task was woken.
+#[derive(Clone, Default)]
+struct Eager {
+    tasks: Rc<RefCell<Vec<PinnedLocalFuture<()>>>>,
+    woken: Arc<AtomicBool>,
+}
+
+struct Woken(Arc<AtomicBool>);
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+impl Eager {
+    fn poll(&self, mut task: PinnedLocalFuture<()>) {
+        let waker = Waker::from(Arc::new(Woken(self.woken.clone())));
+        if task
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending()
+        {
+            self.tasks.borrow_mut().push(task);
+        }
+    }
+}
+
+impl CustomExecutor for Eager {
+    fn spawn(&self, fut: PinnedFuture<()>) {
+        self.spawn_local(fut);
+    }
+
+    fn spawn_local(&self, fut: PinnedLocalFuture<()>) {
+        self.poll(fut);
+    }
+
+    fn poll_local(&self) {
+        while self.woken.swap(false, Ordering::AcqRel) {
+            let tasks = mem::take(&mut *self.tasks.borrow_mut());
+            for task in tasks {
+                self.poll(task);
+            }
+        }
+    }
+}
+
+#[test]
+fn eager_executor_runs_local_effects_until_they_are_disposed() {
+    let result = std::thread::spawn(|| {
+        let executor = Eager::default();
+        Executor::init_local_custom_executor(executor.clone()).unwrap();
+        let owner = Owner::new();
+        owner.set();
+        let signal = RwSignal::new(0);
+        let seen = Rc::new(Cell::new(None));
+        Effect::new({
+            let seen = seen.clone();
+            move |_| seen.set(Some(signal.get()))
+        });
+        Executor::poll_local();
+        assert_eq!(seen.get(), Some(0));
+        signal.set(1);
+        Executor::poll_local();
+        assert_eq!(seen.get(), Some(1));
+        owner.cleanup();
+        Executor::poll_local();
+        assert!(executor.tasks.borrow().is_empty());
+    })
+    .join();
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
 }
