@@ -19,7 +19,11 @@ use leptos::{attr::any_attribute::AnyAttribute, component, oco::Oco};
 use or_poisoned::OrPoisoned;
 use reactive_graph::{
     computed::{ArcMemo, ScopedFuture},
-    owner::{Owner, provide_context, use_context},
+    graph::{
+        AnySource, AnySubscriber, Observer, ReactiveNode, Source, Subscriber,
+        WithObserver,
+    },
+    owner::{Owner, WeakOwner, provide_context, use_context},
     signal::{ArcRwSignal, ArcTrigger},
     traits::{
         Get, GetUntracked, Notify, ReadUntracked, Set, Track, With, Write,
@@ -37,7 +41,7 @@ use std::{
     pin::Pin,
     rc::Rc,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -612,7 +616,9 @@ where
     }
 }
 
-type OutletViewFn = Box<dyn FnMut(Owner) -> Suspend<AnyView> + Send>;
+type OutletViewFn = Box<dyn FnMut(Owner) -> ViewFuture + Send>;
+
+type ViewFuture = Pin<Box<dyn Future<Output = AnyView> + Send>>;
 
 pub(crate) struct RouteContext {
     id: RouteMatchId,
@@ -630,6 +636,23 @@ pub(crate) struct RouteContext {
     full_abort: Arc<Mutex<Option<AbortHandle>>>,
     renderers: Arc<AtomicUsize>,
     chosen: Shared<oneshot::Receiver<()>>,
+    ahead: Arc<Mutex<Ahead>>,
+}
+
+/// An outlet's view that is chosen before the view around its `<Outlet/>` is
+/// shown, so that a navigation that holds the previous page shows both at
+/// once.
+#[derive(Default)]
+enum Ahead {
+    #[default]
+    Closed,
+    /// The view above is being chosen: the `<Outlet/>` that it creates leaves
+    /// its owner here.
+    Open(Option<WeakOwner>),
+    /// Ends the choice, when a navigation installs another view.
+    Choosing(AbortHandle),
+    /// The view, until the `<Outlet/>` with this owner renders it.
+    Chosen(WeakOwner, AnyView, Arc<ReadSources>),
 }
 
 #[derive(Clone)]
@@ -685,6 +708,47 @@ impl RouteContext {
         RenderedOutlet(self.clone())
     }
 
+    /// Lets the `<Outlet/>` created in `owner` have its view chosen ahead, if
+    /// the view around it is being chosen.
+    fn choose_ahead_in(&self, owner: &Owner) {
+        let mut ahead = self.ahead.lock().or_poisoned();
+        if matches!(*ahead, Ahead::Open(None)) {
+            *ahead = Ahead::Open(Some(owner.downgrade()));
+        }
+    }
+
+    /// Takes the view chosen ahead for the `<Outlet/>` created in `owner`, as a
+    /// `Suspend` that has resolved, and subscribes the current observer to what
+    /// choosing it read.
+    fn take_ahead(&self, owner: &Owner) -> Option<Suspend<AnyView>> {
+        let mut ahead = self.ahead.lock().or_poisoned();
+        match mem::take(&mut *ahead) {
+            Ahead::Chosen(outlet, view, sources)
+                if outlet.upgrade().as_ref() == Some(owner) =>
+            {
+                sources.forward();
+                Some(Suspend::new(async move { view }))
+            }
+            other => {
+                *ahead = other;
+                None
+            }
+        }
+    }
+
+    /// Drops the view chosen ahead, which a navigation has replaced.
+    fn cancel_ahead(&self) {
+        let mut ahead = self.ahead.lock().or_poisoned();
+        match &*ahead {
+            Ahead::Choosing(choosing) => {
+                choosing.abort();
+                *ahead = Ahead::Closed;
+            }
+            Ahead::Chosen(..) => *ahead = Ahead::Closed,
+            Ahead::Closed | Ahead::Open(_) => {}
+        }
+    }
+
     /// Ends the waits for this outlet's view and the views below it.
     fn abort_full(&self) {
         if let Some(handle) = self.full_abort.lock().or_poisoned().take() {
@@ -726,6 +790,120 @@ impl Clone for RouteContext {
             full_abort: Arc::clone(&self.full_abort),
             renderers: Arc::clone(&self.renderers),
             chosen: self.chosen.clone(),
+            ahead: Arc::clone(&self.ahead),
+        }
+    }
+}
+
+impl ChildRoute {
+    /// Lets the `<Outlet/>` that the view about to be chosen creates have its
+    /// view chosen ahead.
+    fn open_ahead(&self) {
+        if let Some(child) = &*self.0.lock().or_poisoned() {
+            *child.ahead.lock().or_poisoned() = Ahead::Open(None);
+        }
+    }
+
+    /// Chooses the view of the `<Outlet/>` that a newly chosen view has
+    /// created, and the views below it, each in an async transition.
+    fn choose_ahead(self) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin(async move {
+            let Some(outlet) = self.0.lock().or_poisoned().clone() else {
+                return;
+            };
+            let in_outlet = {
+                let mut ahead = outlet.ahead.lock().or_poisoned();
+                // another choice of the view above may have taken it
+                let Ahead::Open(in_outlet) = &mut *ahead else {
+                    return;
+                };
+                let in_outlet = in_outlet.take();
+                *ahead = Ahead::Closed;
+                in_outlet
+            };
+            let Some(in_outlet) = in_outlet else { return };
+            let Some(owner) = in_outlet.upgrade() else {
+                return;
+            };
+            // a navigation that installs another view for the outlet ends
+            // the wait for this one, and the new view is chosen instead
+            let (view, sources) = loop {
+                let (choosing, registration) = AbortHandle::new_pair();
+                *outlet.ahead.lock().or_poisoned() = Ahead::Choosing(choosing);
+                outlet.child.open_ahead();
+                let sources = Arc::new(ReadSources::default());
+                let view =
+                    ReadSources::subscriber(&sources).with_observer(|| {
+                        ScopedFuture::new(AsyncTransition::run(|| {
+                            let mut view_fn =
+                                outlet.view_fn.lock().or_poisoned();
+                            view_fn(owner.child())
+                        }))
+                    });
+                let below = outlet.child.clone();
+                let chosen = Abortable::new(
+                    async move {
+                        let view = view.await;
+                        below.choose_ahead().await;
+                        view
+                    },
+                    registration,
+                );
+                if let Ok(view) = chosen.await {
+                    break (view, sources);
+                }
+            };
+            *outlet.ahead.lock().or_poisoned() =
+                Ahead::Chosen(in_outlet, view, sources);
+        })
+    }
+}
+
+/// Collects the reactive sources read while a view is chosen ahead, for the
+/// `<Outlet/>` that renders it to subscribe to, as `Suspend` does for a view
+/// that it chooses itself.
+#[derive(Default)]
+struct ReadSources(Mutex<Vec<AnySource>>);
+
+impl ReadSources {
+    fn subscriber(this: &Arc<Self>) -> AnySubscriber {
+        AnySubscriber(
+            Arc::as_ptr(this) as usize,
+            Arc::downgrade(this) as Weak<dyn Subscriber + Send + Sync>,
+        )
+    }
+
+    /// Subscribes the current observer to the sources read.
+    fn forward(&self) {
+        if let Some(observer) = Observer::get() {
+            for source in mem::take(&mut *self.0.lock().or_poisoned()) {
+                source.add_subscriber(observer.clone());
+                observer.add_source(source);
+            }
+        }
+    }
+}
+
+impl ReactiveNode for ReadSources {
+    fn mark_dirty(&self) {}
+
+    fn mark_check(&self) {}
+
+    fn mark_subscribers_check(&self) {}
+
+    fn update_if_necessary(&self) -> bool {
+        false
+    }
+}
+
+impl Subscriber for ReadSources {
+    fn add_source(&self, source: AnySource) {
+        self.0.lock().or_poisoned().push(source);
+    }
+
+    fn clear_sources(&self, subscriber: &AnySubscriber) {
+        for source in mem::take(&mut *self.0.lock().or_poisoned()) {
+            source.remove_subscriber(subscriber);
         }
     }
 }
@@ -871,7 +1049,7 @@ where
             own_params,
             matched,
             view_fn: Arc::new(Mutex::new(Box::new(|_owner| {
-                Suspend::new(Box::pin(async { ().into_any() }))
+                Box::pin(async { ().into_any() })
             }))),
             base: base.clone(),
             child: ChildRoute(Arc::new(Mutex::new(None))),
@@ -881,6 +1059,7 @@ where
             full_abort: Default::default(),
             renderers: Default::default(),
             chosen: chosen.shared(),
+            ahead: Default::default(),
         };
         if !outlets.is_empty() {
             let prev_index = outlets.len().saturating_sub(1);
@@ -925,37 +1104,25 @@ where
                         let params = params.clone();
                         let url = url.clone();
                         let matched = matched.clone();
-                        owner_where_used.with({
-                            let matched = matched.clone();
-                            || {
-                                let child = child.clone();
-                                Suspend::new(Box::pin(async move {
-                                    provide_context(child.clone());
-                                    provide_context(params.clone());
-                                    provide_context(url.clone());
+                        Box::pin(async move {
+                            let view =
+                                SendWrapper::new(owner_where_used.with(|| {
+                                    provide_context(child);
+                                    provide_context(params);
+                                    provide_context(url);
                                     provide_context(matched.clone());
-                                    let view = SendWrapper::new(
-                                        ScopedFuture::new(view.choose()),
-                                    );
-                                    let view = view.await;
-                                    if let Some(tx) =
-                                        chosen_tx.lock().or_poisoned().take()
-                                    {
-                                        _ = tx.send(());
-                                    }
-                                    let view = MatchedRoute(
-                                        matched.0.get_untracked(),
-                                        view,
-                                    );
-
-                                    OwnedView::new(view).into_any()
-                                })
-                                    as Pin<
-                                        Box<
-                                            dyn Future<Output = AnyView> + Send,
-                                        >,
-                                    >)
+                                    ScopedFuture::new(view.choose())
+                                }));
+                            let view = view.await;
+                            if let Some(tx) =
+                                chosen_tx.lock().or_poisoned().take()
+                            {
+                                _ = tx.send(());
                             }
+                            let view =
+                                MatchedRoute(matched.0.get_untracked(), view);
+                            owner_where_used
+                                .with(|| OwnedView::new(view).into_any())
                         })
                     });
                 trigger
@@ -1153,7 +1320,10 @@ where
                                         params_including_parents.clone();
                                     let url = url.clone();
                                     let matched = matched.clone();
-                                    Suspend::new(Box::pin(async move {
+                                    Box::pin(async move {
+                                        if set_is_routing {
+                                            child.open_ahead();
+                                        }
                                         let view = SendWrapper::new(
                                             owner_where_used.with(|| {
                                                 provide_context(child.clone());
@@ -1174,6 +1344,11 @@ where
                                         );
 
                                         let view = view.await;
+                                        // the previous page is held until
+                                        // the views below are chosen too
+                                        if set_is_routing {
+                                            child.choose_ahead().await;
+                                        }
 
                                         if let Some(tx) = chosen_tx
                                             .lock()
@@ -1190,8 +1365,10 @@ where
                                         owner_where_used.with(|| {
                                             OwnedView::new(view).into_any()
                                         })
-                                    }))
+                                    })
                                 });
+                            // a view chosen ahead is the one this replaces
+                            outlet.cancel_ahead();
 
                             drop(old_params);
                             drop(old_own_params);
@@ -1302,7 +1479,7 @@ fn top_level_outlet(outlets: &[RouteContext], outer_owner: &Owner) -> AnyView {
         OwnedView::new(move || {
             trigger.track();
             let mut view_fn = view_fn.lock().or_poisoned();
-            view_fn(outer_owner.child())
+            Suspend::new(view_fn(outer_owner.child()))
         })
         .into_any()
     })
@@ -1322,11 +1499,15 @@ where
         // the view holds the count: a layout that creates its <Outlet/> again
         // only drops the previous view afterwards, so the count stays above 0
         let child = child.track_outlet();
+        child.0.choose_ahead_in(&outer_owner);
         move || {
             let RenderedOutlet(child) = &child;
             child.trigger.track();
+            if let Some(view) = child.take_ahead(&outer_owner) {
+                return view;
+            }
             let mut view_fn = child.view_fn.lock().or_poisoned();
-            view_fn(outer_owner.child())
+            Suspend::new(view_fn(outer_owner.child()))
         }
     })
 }
