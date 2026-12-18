@@ -17,7 +17,7 @@ use std::{
     mem,
     sync::{
         Arc, Mutex, RwLock, Weak,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     task::Poll,
     thread::{self, ThreadId},
@@ -97,8 +97,7 @@ impl EffectInner {
     }
 
     pub(super) fn new_local(depth: usize, dirty: bool) -> Arc<RwLock<Self>> {
-        let remote = Remote::current();
-        remote.live.fetch_add(1, Ordering::AcqRel);
+        let remote = Remote::acquire();
         let id = NEXT_ID.with(|id| id.replace(id.get() + 1));
         Arc::new_cyclic(|effect| {
             RwLock::new(Self {
@@ -165,6 +164,7 @@ impl LocalEffect {
                 .lock()
                 .or_poisoned()
                 .insert(self.key, self.effect.clone());
+            self.remote.has_notified.store(true, Ordering::Release);
             self.remote.waker.wake();
         }
     }
@@ -187,50 +187,66 @@ impl Drop for LocalEffect {
 // Spawns the flush task, which a notification cannot always do itself: on
 // the owner's thread, it may come from outside the local executor (as from
 // a `tokio::spawn` task beside a `LocalSet`). Also receives notifications
-// and runner drops from other threads. Lives as long as any local effect on
-// its thread.
+// and runner drops from other threads. One per thread; its relay task runs
+// while any local effect on the thread lives, and is spawned again on the
+// current executor when one is created after the last relay ended.
 struct Remote {
     thread: ThreadId,
     waker: AtomicWaker,
     live: AtomicUsize,
+    has_notified: AtomicBool,
     notified: Mutex<BTreeMap<Key, Weak<RwLock<EffectInner>>>>,
     dropped: Mutex<Vec<SendWrapper<Run>>>,
 }
 
 impl Remote {
-    fn current() -> Arc<Self> {
-        if let Some(remote) = REMOTE.with_borrow(Weak::upgrade) {
-            return remote;
-        }
-        let remote = Arc::new(Remote {
+    fn new() -> Self {
+        Remote {
             thread: thread::current().id(),
             waker: AtomicWaker::new(),
             live: AtomicUsize::new(0),
+            has_notified: AtomicBool::new(false),
             notified: Default::default(),
             dropped: Default::default(),
-        });
-        REMOTE.with_borrow_mut(|current| *current = Arc::downgrade(&remote));
-        struct RelayGuard(Arc<Remote>);
-        impl Drop for RelayGuard {
+        }
+    }
+
+    // Counts a new local effect before spawning the relay, which an eager
+    // executor may poll inside `spawn_local`.
+    fn acquire() -> Arc<Self> {
+        struct Release<'a>(&'a Remote);
+        impl Drop for Release<'_> {
             fn drop(&mut self) {
-                _ = REMOTE.try_with(|current| {
-                    let mut current = current.borrow_mut();
-                    if current.as_ptr() == Arc::as_ptr(&self.0) {
-                        *current = Weak::new();
-                    }
-                });
-                _ = QUEUE.try_with(|queue| queue.requested.set(false));
+                self.0.live.fetch_sub(1, Ordering::AcqRel);
             }
         }
-        let guard = RelayGuard(remote.clone());
-        let relay_remote = remote.clone();
-        Executor::spawn_local(async move {
-            let _guard = guard;
-            relay_remote.relay().await;
-        });
+        struct RelayGuard;
+        impl Drop for RelayGuard {
+            fn drop(&mut self) {
+                _ = QUEUE.try_with(|queue| {
+                    queue.relay_running.set(false);
+                    queue.requested.set(false);
+                });
+            }
+        }
+
+        let remote = REMOTE.with(Arc::clone);
+        remote.live.fetch_add(1, Ordering::AcqRel);
+        if !QUEUE.with(|queue| queue.relay_running.replace(true)) {
+            let release = Release(&remote);
+            let guard = RelayGuard;
+            let relay = remote.clone();
+            Executor::spawn_local(async move {
+                let _guard = guard;
+                relay.relay().await;
+            });
+            mem::forget(release);
+        }
         remote
     }
 
+    // Effects queued or notified while no relay ran, as after a dropped
+    // LocalSet, are flushed on its first poll.
     async fn relay(self: Arc<Self>) {
         poll_fn(|cx| {
             self.waker.register(cx.waker());
@@ -242,13 +258,14 @@ impl Remote {
                     }
                     continue;
                 }
-                let notified =
-                    mem::take(&mut *self.notified.lock().or_poisoned());
+                let notified = self.take_notified();
                 let dropped = !self.dropped.lock().or_poisoned().is_empty();
                 QUEUE.with(|queue| {
-                    let forwarded = !notified.is_empty();
                     queue.effects.borrow_mut().extend(notified);
-                    if (queue.requested.take() || forwarded || dropped)
+                    let requested = queue.requested.take();
+                    if (requested
+                        || dropped
+                        || !queue.effects.borrow().is_empty())
                         && !queue.scheduled.replace(true)
                     {
                         spawn_flush();
@@ -260,9 +277,29 @@ impl Remote {
         .await
     }
 
+    fn take_notified(&self) -> BTreeMap<Key, Weak<RwLock<EffectInner>>> {
+        if self.has_notified.load(Ordering::Acquire)
+            && self.has_notified.swap(false, Ordering::Acquire)
+        {
+            mem::take(&mut *self.notified.lock().or_poisoned())
+        } else {
+            BTreeMap::new()
+        }
+    }
+
     fn drop_runners(&self) {
         let dropped = mem::take(&mut *self.dropped.lock().or_poisoned());
         drop(dropped);
+    }
+}
+
+// The last handle can go on another thread after the owner's has exited;
+// the runners left behind cannot be dropped there.
+impl Drop for Remote {
+    fn drop(&mut self) {
+        if self.thread != thread::current().id() {
+            mem::forget(mem::take(&mut *self.dropped.lock().or_poisoned()));
+        }
     }
 }
 
@@ -271,12 +308,13 @@ struct Queue {
     effects: RefCell<BTreeMap<Key, Weak<RwLock<EffectInner>>>>,
     requested: Cell<bool>,
     scheduled: Cell<bool>,
+    relay_running: Cell<bool>,
 }
 
 thread_local! {
     static QUEUE: Queue = Default::default();
     static NEXT_ID: Cell<u64> = const { Cell::new(0) };
-    static REMOTE: RefCell<Weak<Remote>> = const { RefCell::new(Weak::new()) };
+    static REMOTE: Arc<Remote> = Arc::new(Remote::new());
 }
 
 // Expects `scheduled` to be set. An executor that drops the task before
@@ -297,8 +335,12 @@ fn spawn_flush() {
     });
 }
 
+const MAX_EFFECTS_PER_FLUSH: usize = 1024;
+
 // Outer effects run before the inner ones they can dispose, including
-// effects notified while the queue drains.
+// effects notified while the queue drains, from any thread. After
+// `MAX_EFFECTS_PER_FLUSH` runs, the rest wait for a new flush task, so
+// effects that keep notifying each other do not starve other tasks.
 fn flush() {
     struct Unschedule;
     impl Drop for Unschedule {
@@ -314,15 +356,15 @@ fn flush() {
     }
 
     let _unschedule = Unschedule;
-    if let Some(remote) = REMOTE.with_borrow(Weak::upgrade) {
-        remote.drop_runners();
-        // A remote notification may have arrived after the relay scheduled
-        // this flush, but before the executor polls it again.
-        let notified = mem::take(&mut *remote.notified.lock().or_poisoned());
-        QUEUE.with(|queue| queue.effects.borrow_mut().extend(notified));
-    }
-    while let Some((_, effect)) =
-        QUEUE.with(|queue| queue.effects.borrow_mut().pop_first())
+    let remote = REMOTE.with(Arc::clone);
+    remote.drop_runners();
+    let mut runs = 0;
+    while runs < MAX_EFFECTS_PER_FLUSH
+        && let Some((_, effect)) = QUEUE.with(|queue| {
+            let mut effects = queue.effects.borrow_mut();
+            effects.extend(remote.take_notified());
+            effects.pop_first()
+        })
     {
         let Some(effect) = effect.upgrade() else {
             continue;
@@ -342,6 +384,7 @@ fn flush() {
             }
         }
         let unsubscribe = Unsubscribe(&effect);
+        runs += 1;
         (*run)();
         mem::forget(unsubscribe);
         if let Notifier::Local(local) =
