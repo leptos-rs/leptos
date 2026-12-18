@@ -164,7 +164,7 @@ impl LocalEffect {
                 .notified
                 .lock()
                 .or_poisoned()
-                .push((self.key, self.effect.clone()));
+                .insert(self.key, self.effect.clone());
             self.remote.waker.wake();
         }
     }
@@ -193,7 +193,7 @@ struct Remote {
     thread: ThreadId,
     waker: AtomicWaker,
     live: AtomicUsize,
-    notified: Mutex<Vec<(Key, Weak<RwLock<EffectInner>>)>>,
+    notified: Mutex<BTreeMap<Key, Weak<RwLock<EffectInner>>>>,
     dropped: Mutex<Vec<SendWrapper<Run>>>,
 }
 
