@@ -647,21 +647,29 @@ pub(crate) struct OwnerInner {
 struct PendingEffects {
     // whether this owner's effect is pending
     pending: bool,
-    // how many children this owner has that are pending
+    // whether this owner's effect is running
+    running: bool,
+    // how many pending and running effects this owner's children have
     pending_children: usize,
-    // effects below this owner waiting until no child is pending
+    // effects below this owner waiting until it and its children are done
     waiting: Vec<AnySubscriber>,
+}
+
+impl PendingEffects {
+    fn blocks(&self, check_children: bool) -> bool {
+        self.pending
+            || self.running
+            || (check_children && self.pending_children > 0)
+    }
 }
 
 /// Held while an effect runs, and then notifies the effects that are
 /// waiting for it.
-pub(crate) struct EffectRun(Option<Weak<RwLock<OwnerInner>>>);
+pub(crate) struct EffectRun(Arc<RwLock<OwnerInner>>);
 
 impl Drop for EffectRun {
     fn drop(&mut self) {
-        if let Some(parent) = self.0.as_ref().and_then(Weak::upgrade) {
-            wake_waiting(&parent);
-        }
+        clear_effect(&self.0, |effects| &mut effects.running);
     }
 }
 
@@ -688,58 +696,73 @@ impl Owner {
         &self,
         subscriber: &AnySubscriber,
     ) -> Option<EffectRun> {
-        let parent = self.inner.read().or_poisoned().parent.clone();
-        let mut next = parent
-            .as_ref()
-            .and_then(Weak::upgrade)
-            .and_then(|parent| parent.read().or_poisoned().parent.clone());
+        let mut next = self.inner.read().or_poisoned().parent.clone();
+        // the parent's pending children include this effect
+        let mut check_children = false;
         while let Some(owner) = next.as_ref().and_then(Weak::upgrade) {
             let lock = owner.read().or_poisoned();
-            if lock.effects.pending_children == 0 {
+            if !lock.effects.blocks(check_children) {
                 next = lock.parent.clone();
+                check_children = true;
                 continue;
             }
             drop(lock);
             let mut lock = owner.write().or_poisoned();
-            if lock.effects.pending_children > 0 {
-                lock.effects.waiting.push(subscriber.clone());
+            if lock.effects.blocks(check_children) {
+                if !lock.effects.waiting.contains(subscriber) {
+                    lock.effects.waiting.push(subscriber.clone());
+                }
                 return None;
             }
             next = lock.parent.clone();
+            check_children = true;
         }
-        clear_pending(&self.inner);
-        Some(EffectRun(parent))
+        let parent = {
+            let mut lock = self.inner.write().or_poisoned();
+            lock.effects.running = true;
+            if mem::take(&mut lock.effects.pending) {
+                None
+            } else {
+                lock.parent.as_ref().and_then(Weak::upgrade)
+            }
+        };
+        if let Some(parent) = parent {
+            parent.write().or_poisoned().effects.pending_children += 1;
+        }
+        Some(EffectRun(Arc::clone(&self.inner)))
     }
 
     /// Called when the effect this owner belongs to is disposed.
     pub(crate) fn effect_disposed(&self) {
-        if let Some(parent) = clear_pending(&self.inner) {
-            wake_waiting(&parent);
-        }
+        clear_effect(&self.inner, |effects| &mut effects.pending);
     }
 }
 
-fn clear_pending(
+fn clear_effect(
     owner: &RwLock<OwnerInner>,
-) -> Option<Arc<RwLock<OwnerInner>>> {
+    flag: impl FnOnce(&mut PendingEffects) -> &mut bool,
+) {
     let parent = {
         let mut lock = owner.write().or_poisoned();
-        if !mem::take(&mut lock.effects.pending) {
-            return None;
+        if !mem::take(flag(&mut lock.effects)) {
+            return;
         }
-        lock.parent.as_ref().and_then(Weak::upgrade)?
+        lock.parent.as_ref().and_then(Weak::upgrade)
     };
-    let mut lock = parent.write().or_poisoned();
-    lock.effects.pending_children =
-        lock.effects.pending_children.saturating_sub(1);
-    drop(lock);
-    Some(parent)
+    if let Some(parent) = parent {
+        let mut lock = parent.write().or_poisoned();
+        lock.effects.pending_children =
+            lock.effects.pending_children.saturating_sub(1);
+        drop(lock);
+        wake_waiting(&parent);
+    }
+    wake_waiting(owner);
 }
 
 fn wake_waiting(owner: &RwLock<OwnerInner>) {
     let waiting = {
         let mut lock = owner.write().or_poisoned();
-        if lock.effects.pending_children > 0 {
+        if lock.effects.blocks(true) {
             return;
         }
         mem::take(&mut lock.effects.waiting)
@@ -1103,5 +1126,18 @@ mod tests {
 
         // a run that created nothing has nothing to keep
         owner.with_deferred_cleanup(|| assert!(PreviousRun::keep().is_none()));
+    }
+
+    #[test]
+    fn effect_waits_once_however_often_it_is_woken() {
+        let parent = Owner::new();
+        let owner = parent.child();
+        parent.set_effect_pending();
+        let subscriber = crate::graph::ToAnySubscriber::to_any_subscriber(
+            &crate::computed::ArcMemo::new(|_| 0),
+        );
+        assert!(owner.effect_ready(&subscriber).is_none());
+        assert!(owner.effect_ready(&subscriber).is_none());
+        assert_eq!(parent.inner.read().or_poisoned().effects.waiting.len(), 1);
     }
 }

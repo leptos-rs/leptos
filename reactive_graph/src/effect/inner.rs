@@ -15,21 +15,29 @@ pub struct EffectInner {
     pub(crate) dirty: bool,
     pub(crate) observer: Sender,
     pub(crate) sources: SourceSet,
-    pub(crate) owner: WeakOwner,
+    pub(crate) owner: Option<WeakOwner>,
 }
 
 impl EffectInner {
     fn notify(&mut self) {
-        if let Some(owner) = self.owner.upgrade() {
+        if let Some(owner) = self.owner.as_ref().and_then(WeakOwner::upgrade) {
             owner.set_effect_pending();
         }
         self.observer.notify()
+    }
+
+    #[cfg(feature = "effects")]
+    pub(crate) fn set_owner(&mut self, owner: &crate::owner::Owner) {
+        if self.observer.is_notified() {
+            owner.set_effect_pending();
+        }
+        self.owner = Some(owner.downgrade());
     }
 }
 
 impl Drop for EffectInner {
     fn drop(&mut self) {
-        if let Some(owner) = self.owner.upgrade() {
+        if let Some(owner) = self.owner.as_ref().and_then(WeakOwner::upgrade) {
             owner.effect_disposed();
         }
     }

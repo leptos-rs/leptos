@@ -53,6 +53,11 @@ impl Sender {
         self.0.set.store(true, Relaxed);
         self.0.waker.wake();
     }
+
+    #[cfg(feature = "effects")]
+    pub fn is_notified(&self) -> bool {
+        self.0.set.load(Relaxed)
+    }
 }
 
 impl Stream for Receiver {

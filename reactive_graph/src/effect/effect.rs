@@ -101,11 +101,12 @@ fn effect_base() -> (Receiver, Owner, Arc<RwLock<EffectInner>>) {
     observer.notify();
 
     let owner = Owner::new();
+    owner.set_effect_pending();
     let inner = Arc::new(RwLock::new(EffectInner {
         dirty: true,
         observer,
         sources: SourceSet::new(),
-        owner: owner.downgrade(),
+        owner: Some(owner.downgrade()),
     }));
 
     (rx, owner, inner)
