@@ -476,8 +476,8 @@ fn async_render_effect_holds_back_rows_only_after_its_value_arrives() {
 // `pending_children` non-zero while waiting, so the parent must wake it once
 // the parent itself is no longer pending or running.
 #[test]
-fn child_effect_created_directly_inside_parent_effect_wakes_when_parent_finishes(
-) {
+fn child_effect_created_directly_inside_parent_effect_wakes_when_parent_finishes()
+ {
     _ = Executor::init_futures_executor();
     let owner = Owner::new();
     owner.set();
