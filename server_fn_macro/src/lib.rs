@@ -51,7 +51,7 @@ impl ServerFnCall {
     ) -> Result<Self> {
         let args = syn::parse2(args)?;
         let body = syn::parse2(body)?;
-        let mut myself = ServerFnCall {
+        let myself = ServerFnCall {
             default_path: default_path.into(),
             args,
             body,
@@ -62,22 +62,6 @@ impl ServerFnCall {
             default_input_encoding: None,
             default_output_encoding: None,
         };
-
-        // We need to make the server function body send if actix is enabled. To
-        // do that, we wrap the body in a SendWrapper, which is an async fn that
-        // asserts that the future is always polled from the same thread.
-        if cfg!(feature = "actix") {
-            let server_fn_path = myself.server_fn_path();
-            let block = myself.body.block.to_token_stream();
-            myself.body.block = quote! {
-                {
-                    #server_fn_path::actix::SendWrapper::new(async move {
-                        #block
-                    })
-                    .await
-                }
-            };
-        }
 
         Ok(myself)
     }
@@ -843,7 +827,8 @@ impl ToTokens for ServerFnCall {
         let body = &self.body;
 
         // only emit the dummy (unmodified server-only body) for the server build
-        let dummy = cfg!(feature = "ssr").then(|| body.to_dummy_output());
+        let dummy = cfg!(feature = "ssr")
+            .then(|| body.to_dummy_output(&self.server_fn_path()));
 
         let impl_from = self.impl_from();
 
@@ -1597,7 +1582,7 @@ impl ServerFnBody {
         Ident::new(&format!("__server_{}", self.ident), self.ident.span())
     }
 
-    fn to_dummy_output(&self) -> TokenStream2 {
+    fn to_dummy_output(&self, server_fn_path: &Path) -> TokenStream2 {
         let ident = self.to_dummy_ident();
         let Self {
             attrs,
@@ -1612,6 +1597,24 @@ impl ServerFnBody {
             lint_attrs,
             ..
         } = &self;
+
+        // We need to make the server function body send if actix is enabled. To
+        // do that, we wrap the body in a SendWrapper, which is an async fn that
+        // asserts that the future is always polled from the same thread.
+        // This is done here (not in `parse`) so that the configured
+        // `server_fn` path is known.
+        let block = if cfg!(feature = "actix") {
+            quote! {
+                {
+                    #server_fn_path::actix::SendWrapper::new(async move {
+                        #block
+                    })
+                    .await
+                }
+            }
+        } else {
+            block.to_token_stream()
+        };
         quote! {
             #[doc(hidden)]
             #(#attrs)*
@@ -1629,4 +1632,28 @@ fn is_lint_attr(attr: &Attribute) -> bool {
         || path.is_ident("expect")
         || path.is_ident("deny")
         || path.is_ident("forbid")
+}
+
+#[cfg(all(test, feature = "actix", feature = "ssr"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn actix_send_wrapper_uses_configured_server_fn_path() {
+        let tokens = server_macro_impl(
+            quote! {},
+            quote! { async fn foo() -> Result<(), ServerFnError> { Ok(()) } },
+            Some(parse_quote!(::my_crate::server_fn)),
+            "/api",
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .to_string();
+        let tokens = tokens.replace(' ', "");
+        assert!(tokens.contains("::my_crate::server_fn::actix::SendWrapper"));
+        assert!(!tokens.contains("(server_fn::actix::SendWrapper"));
+        assert!(!tokens.contains("{server_fn::actix::SendWrapper"));
+    }
 }
