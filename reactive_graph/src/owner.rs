@@ -754,15 +754,15 @@ fn clear_effect(
         lock.effects.pending_children =
             lock.effects.pending_children.saturating_sub(1);
         drop(lock);
-        wake_waiting(&parent);
+        wake_waiting(&parent, true);
     }
-    wake_waiting(owner);
+    wake_waiting(owner, false);
 }
 
-fn wake_waiting(owner: &RwLock<OwnerInner>) {
+fn wake_waiting(owner: &RwLock<OwnerInner>, check_children: bool) {
     let waiting = {
         let mut lock = owner.write().or_poisoned();
-        if lock.effects.blocks(true) {
+        if lock.effects.blocks(check_children) {
             return;
         }
         mem::take(&mut lock.effects.waiting)
@@ -816,7 +816,7 @@ impl Drop for OwnerInner {
                 lock.effects.pending_children =
                     lock.effects.pending_children.saturating_sub(1);
             }
-            wake_waiting(&parent);
+            wake_waiting(&parent, true);
         }
         for subscriber in mem::take(&mut self.effects.waiting) {
             subscriber.mark_check();

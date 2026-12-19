@@ -471,3 +471,35 @@ fn async_render_effect_holds_back_rows_only_after_its_value_arrives() {
     Executor::poll_local();
     assert_eq!(*seen.borrow(), [0, 1]);
 }
+
+// An effect created directly inside another effect's owner keeps that owner's
+// `pending_children` non-zero while waiting, so the parent must wake it once
+// the parent itself is no longer pending or running.
+#[test]
+fn child_effect_created_directly_inside_parent_effect_wakes_when_parent_finishes(
+) {
+    _ = Executor::init_futures_executor();
+    let owner = Owner::new();
+    owner.set();
+    let outer = RwSignal::new(0);
+    let inner = RwSignal::new(0);
+    let gate = Memo::new(move |_| outer.get() > 5);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    Effect::new({
+        let seen = seen.clone();
+        move |_| {
+            let _ = gate.get();
+            let seen = seen.clone();
+            Effect::new(move |_| seen.borrow_mut().push(inner.get()));
+        }
+    });
+    Executor::poll_local();
+    assert_eq!(*seen.borrow(), [0]);
+
+    // child is notified first; parent wakes but its memo hasn't changed,
+    // so the child is not disposed and must be woken once the parent finishes
+    inner.set(1);
+    outer.set(1);
+    Executor::poll_local();
+    assert_eq!(*seen.borrow(), [0, 1]);
+}
