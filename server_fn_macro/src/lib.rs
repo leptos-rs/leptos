@@ -496,12 +496,12 @@ impl ServerFnCall {
                 LitStr::new(default_path, Span::call_site())
             });
         let server_fn_path = self.server_fn_path();
-        let fn_path = self.args.fn_path.clone().map(|fn_path| {
-            let fn_path = fn_path.value();
-            // Remove any leading slashes, then add one slash back
-
-            "/".to_string() + fn_path.trim_start_matches('/')
-        });
+        let fn_path = self
+            .args
+            .fn_path
+            .clone()
+            .map(|lit| syn::parse_quote!(#lit))
+            .or_else(|| self.args.fn_path_expr.clone());
 
         let enable_server_fn_mod_path =
             option_env!("SERVER_FN_MOD_PATH").is_some();
@@ -552,7 +552,8 @@ impl ServerFnCall {
                 #server_fn_path::const_format::concatcp!(
                     #prefix,
                     #mod_path,
-                    #fn_path
+                    "/",
+                    #server_fn_path::trim_leading_slashes(#fn_path)
                 )
             }
         } else {
@@ -1048,6 +1049,8 @@ pub struct ServerFnArgs {
     pub output: Option<Type>,
     /// The path to the server function crate.
     pub fn_path: Option<LitStr>,
+    /// A non-literal expression for the server function path (e.g., a `const`).
+    pub fn_path_expr: Option<syn::Expr>,
     /// The server type to use for the server function.
     pub server: Option<Type>,
     /// The client type to use for the server function.
@@ -1070,6 +1073,7 @@ impl Parse for ServerFnArgs {
         let mut prefix: Option<LitStr> = None;
         let mut encoding: Option<LitStr> = None;
         let mut fn_path: Option<LitStr> = None;
+        let mut fn_path_expr: Option<syn::Expr> = None;
 
         // new arguments: can only be keyed by name
         let mut input: Option<Type> = None;
@@ -1121,13 +1125,22 @@ impl Parse for ServerFnArgs {
                         }
                         encoding = Some(stream.parse()?);
                     } else if key == "endpoint" {
-                        if fn_path.is_some() {
+                        if fn_path.is_some() || fn_path_expr.is_some() {
                             return Err(syn::Error::new(
                                 key.span(),
                                 "keyword argument repeated: `endpoint`",
                             ));
                         }
-                        fn_path = Some(stream.parse()?);
+                        let expr: syn::Expr = stream.parse()?;
+                        if let syn::Expr::Lit(syn::ExprLit {
+                            lit: syn::Lit::Str(lit),
+                            ..
+                        }) = expr
+                        {
+                            fn_path = Some(lit);
+                        } else {
+                            fn_path_expr = Some(expr);
+                        }
                     } else if key == "input" {
                         if encoding.is_some() {
                             return Err(syn::Error::new(
@@ -1302,6 +1315,7 @@ impl Parse for ServerFnArgs {
             input_derive,
             output,
             fn_path,
+            fn_path_expr,
             builtin_encoding,
             server,
             client,
