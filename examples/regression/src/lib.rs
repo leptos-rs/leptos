@@ -21,6 +21,7 @@ mod issue_5054;
 mod pr_4015;
 mod pr_4091;
 mod pr_4861;
+mod pr_5016;
 mod pr_5030;
 mod pr_5031;
 mod pr_5036;
