@@ -374,6 +374,16 @@ impl Attribute for Vec<AnyAttribute> {
 
     fn rebuild(self, state: &mut Self::State) {
         let (el, state) = state;
+        if self.len() == state.len()
+            && self.iter().zip(state.iter()).all(|(new, old)| {
+                new.type_id == old.type_id && new.keys() == old.keys
+            })
+        {
+            for (new, old) in self.into_iter().zip(state.iter_mut()) {
+                new.rebuild(old);
+            }
+            return;
+        }
         for old in mem::take(state) {
             for key in old.keys {
                 match key {

@@ -78,7 +78,8 @@ pub trait Attribute: NextAttribute + Send {
 
     /// Returns a set of attribute keys, associated with this attribute, if any.
     ///
-    /// This is only used to manage the removal of type-erased attributes, when needed.
+    /// Type-erased attributes use these to decide whether to rebuild in place
+    /// or remove and rebuild.
     fn keys(&self) -> Vec<NamedAttributeKey> {
         // TODO: remove default implementation in 0.9, or fix this whole approach
         // by making it easier to remove attributes
@@ -86,7 +87,9 @@ pub trait Attribute: NextAttribute + Send {
     }
 }
 
-/// An attribute key can be used to remove an attribute from an element.
+/// An attribute key identifies an attribute on an element, and can be used to
+/// remove it.
+#[derive(PartialEq, Eq)]
 pub enum NamedAttributeKey {
     /// An ordinary attribute.
     Attribute(Cow<'static, str>),
