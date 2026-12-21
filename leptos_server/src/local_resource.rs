@@ -270,6 +270,24 @@ impl<T> Subscriber for ArcLocalResource<T> {
 }
 
 /// A resource that only loads its data locally on the client.
+///
+/// `LocalResource` is an [`AsyncDerived`](reactive_graph::computed::AsyncDerived) under the hood,
+/// and follows its ordering and cancellation rules:
+///
+/// - While a new value is loading, `.get()` continues to return the previous value (initially
+///   `None`).
+/// - Changing a dependency never cancels a fetch that is already running: at most one fetch is
+///   awaited at a time, and several dependency changes made in quick succession may be coalesced
+///   into a single re-run that sees the latest value of every dependency.
+/// - When a fetch completes, its result is committed only if the dependencies have not changed
+///   again in the meantime; a result for an older state is discarded. The value therefore never
+///   goes "backwards": it reflects the most recently *triggered* fetch, not whichever fetch
+///   happened to finish last, and intermediate states may never be fetched at all.
+/// - Because an in-flight fetch is not cancelled, side effects in the fetcher (network calls,
+///   writes to storage, and so on) still run to completion, even when their result is discarded.
+///   There is no guarantee that a newer fetch stops the side effects of an older one. Keep the
+///   fetcher pure and perform side effects in an
+///   [`Effect`](reactive_graph::effect::Effect) instead.
 pub struct LocalResource<T> {
     data: AsyncDerived<T>,
     refetch: RwSignal<usize>,

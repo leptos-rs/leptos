@@ -32,6 +32,28 @@ use std::{
 /// [`Owner`](crate::owner::Owner) cleans up. For a reference-counted signal that lives as
 /// as long as a reference to it is alive, see [`ArcAsyncDerived`].
 ///
+/// ## Ordering and Cancellation
+///
+/// While a new value is loading, the previous value is still returned: reading this value gives
+/// the old value until the new one is ready.
+///
+/// In-flight async work is not cancelled when the dependencies change. An `AsyncDerived` runs a
+/// single task that awaits one future at a time, and each result is committed only if no newer
+/// run has been triggered since it started. This means:
+///
+/// 1. The value never "rewinds." It always moves toward the most recently *triggered* value, not
+///    the value of the run that happened to finish last: if two runs are in flight and the older
+///    one finishes after the newer one, the older result is discarded.
+/// 2. Dependencies that change several times while a run is in flight may be coalesced into a
+///    single re-run, which sees the latest value of every dependency. Intermediate states may
+///    never be run at all.
+/// 3. Side effects in the async block still run to completion, even if their result ends up
+///    being discarded: there is no guarantee that a newer run stops an older one. Keep the async
+///    block pure, and perform side effects in an [`Effect`](crate::effect::Effect) instead.
+///
+/// The only cancellation is the one inherited from the owner: when the reactive
+/// [`Owner`](crate::owner::Owner) cleans up, in-flight work is cancelled.
+///
 /// ## Examples
 /// ```rust
 /// # use reactive_graph::computed::*;
