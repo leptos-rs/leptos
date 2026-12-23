@@ -675,16 +675,19 @@ impl ServerFnCall {
         // generate the url of the server function
         let path = self.server_fn_url();
 
-        let middlewares = if cfg!(feature = "ssr") {
+        // without middleware, the trait's default implementation is the same, and cheaper to compile
+        let middlewares = if cfg!(feature = "ssr") && !middlewares.is_empty() {
             quote! {
-                vec![
-                    #(
-                        std::sync::Arc::new(#middlewares)
-                    ),*
-                ]
+                fn middlewares() -> Vec<std::sync::Arc<dyn #server_fn_path::middleware::Layer<<Self::Server as #server_fn_path::server::Server<Self::Error>>::Request, <Self::Server as #server_fn_path::server::Server<Self::Error>>::Response>>> {
+                    vec![
+                        #(
+                            std::sync::Arc::new(#middlewares)
+                        ),*
+                    ]
+                }
             }
         } else {
-            quote! { vec![] }
+            quote! {}
         };
         let wrapped_struct_name = self.wrapped_struct_name();
 
@@ -700,9 +703,7 @@ impl ServerFnCall {
                 type InputStreamError = #error_ws_in_ty;
                 type OutputStreamError = #error_ws_out_ty;
 
-                fn middlewares() -> Vec<std::sync::Arc<dyn #server_fn_path::middleware::Layer<<Self::Server as #server_fn_path::server::Server<Self::Error>>::Request, <Self::Server as #server_fn_path::server::Server<Self::Error>>::Response>>> {
-                    #middlewares
-                }
+                #middlewares
 
                 #run_body
             }
