@@ -12,6 +12,8 @@ use drain_filter_polyfill::VecExt as VecDrainFilterExt;
 use indexmap::IndexSet;
 use rustc_hash::FxHasher;
 use std::hash::{BuildHasherDefault, Hash};
+#[cfg(erase_components)]
+use std::{any::Any, hash::Hasher};
 
 type FxIndexSet<T> = IndexSet<T, BuildHasherDefault<FxHasher>>;
 
@@ -100,6 +102,80 @@ impl<T> SerializableKey for T {
 impl<T: serde::Serialize> SerializableKey for T {
     fn ser_key(&self) -> String {
         serde_json::to_string(self).expect("failed to serialize key")
+    }
+}
+
+/// A type-erased key, which lets lists with different key types share one implementation.
+#[cfg(erase_components)]
+pub struct ErasedKey(Box<dyn DynKey>);
+
+#[cfg(erase_components)]
+impl ErasedKey {
+    /// Erases the type of the given key.
+    pub fn new<K>(key: K) -> Self
+    where
+        K: Eq + Hash + SerializableKey + 'static,
+    {
+        Self(Box::new(key))
+    }
+}
+
+#[cfg(erase_components)]
+impl PartialEq for ErasedKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.dyn_eq(&*other.0)
+    }
+}
+
+#[cfg(erase_components)]
+impl Eq for ErasedKey {}
+
+#[cfg(erase_components)]
+impl Hash for ErasedKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.dyn_hash(state);
+    }
+}
+
+#[cfg(all(erase_components, feature = "islands"))]
+impl SerializableKey for ErasedKey {
+    fn ser_key(&self) -> String {
+        self.0.dyn_ser_key()
+    }
+}
+
+#[cfg(erase_components)]
+trait DynKey {
+    fn as_any(&self) -> &dyn Any;
+
+    fn dyn_eq(&self, other: &dyn DynKey) -> bool;
+
+    fn dyn_hash(&self, state: &mut dyn Hasher);
+
+    #[cfg(feature = "islands")]
+    fn dyn_ser_key(&self) -> String;
+}
+
+#[cfg(erase_components)]
+impl<K> DynKey for K
+where
+    K: Eq + Hash + SerializableKey + 'static,
+{
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn dyn_eq(&self, other: &dyn DynKey) -> bool {
+        other.as_any().downcast_ref::<K>() == Some(self)
+    }
+
+    fn dyn_hash(&self, mut state: &mut dyn Hasher) {
+        self.hash(&mut state);
+    }
+
+    #[cfg(feature = "islands")]
+    fn dyn_ser_key(&self) -> String {
+        self.ser_key()
     }
 }
 

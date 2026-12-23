@@ -101,7 +101,7 @@ where
 {
     let getter = some.into_option_getter();
 
-    move || {
+    let view = move || {
         let children = children.clone();
         let fallback = fallback.clone();
 
@@ -109,7 +109,10 @@ where
             .run()
             .map(move |t| Either::Left(children(t).into_maybe_erased()))
             .unwrap_or_else(move || Either::Right(fallback.run()))
-    }
+    };
+    #[cfg(erase_components)]
+    let view = crate::__as_shared_reactive_fn(view);
+    view
 }
 
 /// Servers as a wrapper for both, an `Option` signal or a closure that returns an `Option`.
