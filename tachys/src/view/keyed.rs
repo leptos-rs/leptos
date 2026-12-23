@@ -13,7 +13,10 @@ use indexmap::IndexSet;
 use rustc_hash::FxHasher;
 use std::hash::{BuildHasherDefault, Hash};
 #[cfg(erase_components)]
-use std::{any::Any, hash::Hasher};
+use std::{
+    any::{Any, TypeId},
+    hash::Hasher,
+};
 
 type FxIndexSet<T> = IndexSet<T, BuildHasherDefault<FxHasher>>;
 
@@ -107,23 +110,32 @@ impl<T: serde::Serialize> SerializableKey for T {
 
 /// A type-erased key, which lets lists with different key types share one implementation.
 #[cfg(erase_components)]
-pub struct ErasedKey(Box<dyn DynKey>);
+pub struct ErasedKey {
+    list: TypeId,
+    key: Box<dyn DynKey>,
+}
 
 #[cfg(erase_components)]
 impl ErasedKey {
     /// Erases the type of the given key.
-    pub fn new<K>(key: K) -> Self
+    ///
+    /// `list` is a type that only this list uses: erased lists all have the same type, and
+    /// without it the islands router would keep the rows of one list in another list.
+    pub fn new<K>(list: TypeId, key: K) -> Self
     where
         K: Eq + Hash + SerializableKey + 'static,
     {
-        Self(Box::new(key))
+        Self {
+            list,
+            key: Box::new(key),
+        }
     }
 }
 
 #[cfg(erase_components)]
 impl PartialEq for ErasedKey {
     fn eq(&self, other: &Self) -> bool {
-        self.0.dyn_eq(&*other.0)
+        self.list == other.list && self.key.dyn_eq(&*other.key)
     }
 }
 
@@ -133,14 +145,14 @@ impl Eq for ErasedKey {}
 #[cfg(erase_components)]
 impl Hash for ErasedKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.dyn_hash(state);
+        self.key.dyn_hash(state);
     }
 }
 
 #[cfg(all(erase_components, feature = "islands"))]
 impl SerializableKey for ErasedKey {
     fn ser_key(&self) -> String {
-        self.0.dyn_ser_key()
+        format!("{:?}-{}", self.list, self.key.dyn_ser_key())
     }
 }
 
@@ -176,6 +188,25 @@ where
     #[cfg(feature = "islands")]
     fn dyn_ser_key(&self) -> String {
         self.ser_key()
+    }
+}
+
+#[cfg(all(test, erase_components, feature = "islands"))]
+mod erased_key_tests {
+    use super::{ErasedKey, SerializableKey};
+    use std::any::TypeId;
+
+    #[test]
+    fn keys_of_different_lists_serialize_differently() {
+        struct Users;
+        struct Posts;
+        let user = || ErasedKey::new(TypeId::of::<Users>(), 1);
+        let post = ErasedKey::new(TypeId::of::<Posts>(), 1);
+
+        assert_eq!(user().ser_key(), user().ser_key());
+        assert_ne!(user().ser_key(), post.ser_key());
+        assert!(user() == user());
+        assert!(user() != post);
     }
 }
 

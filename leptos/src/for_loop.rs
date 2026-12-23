@@ -46,13 +46,14 @@ where
     }
 
     const SAME_TYPE: &str = "items are only erased by `erased_keyed`";
+    let list = view.type_id();
     inner(
         items
             .into_iter()
             .map(|item| Box::new(item) as ErasedItem)
             .collect(),
         Box::new(move |item| {
-            ErasedKey::new(key(item.downcast_ref().expect(SAME_TYPE)))
+            ErasedKey::new(list, key(item.downcast_ref().expect(SAME_TYPE)))
         }),
         Box::new(move |index, item| {
             view(index, *item.downcast().expect(SAME_TYPE))
