@@ -14,10 +14,7 @@ use crate::{
     },
     owner::{Owner, use_context},
     send_wrapper_ext::SendOption,
-    signal::{
-        ArcTrigger,
-        guards::{AsyncPlain, Mapped, MappedMut, ReadGuard, WriteGuard},
-    },
+    signal::guards::{AsyncPlain, Mapped, MappedMut, ReadGuard, WriteGuard},
     traits::{
         DefinedAt, IsDisposed, Notify, ReadUntracked, Track, UntrackableGuard,
         Write,
@@ -38,6 +35,7 @@ use std::{
     mem,
     ops::{Deref, DerefMut},
     panic::Location,
+    pin::Pin,
     sync::{
         Arc, Mutex, RwLock, Weak,
         atomic::{AtomicBool, Ordering},
@@ -257,15 +255,40 @@ where
     })
 }
 
+/// A write of a loaded value into the signal it was loaded for.
+struct StoreValue(Pin<Box<dyn Future<Output = ()> + Send>>);
+
+type Load = Box<
+    dyn Fn() -> Pin<Box<dyn Future<Output = StoreValue> + Send>> + Send + Sync,
+>;
+
+type LocalLoad = Box<dyn Fn() -> Pin<Box<dyn Future<Output = StoreValue>>>>;
+
+fn store_value<T: 'static>(
+    value: Weak<AsyncRwLock<SendOption<T>>>,
+    new_value: SendOption<T>,
+) -> StoreValue {
+    StoreValue(Box::pin(async move {
+        if let Some(value) = value.upgrade() {
+            *value.write().await = new_value;
+        }
+    }))
+}
+
+/// The parts of an [`ArcAsyncDerived`] that do not depend on its value type.
+struct UntypedAsyncDerived {
+    wakers: Arc<RwLock<Vec<Waker>>>,
+    inner: Arc<RwLock<ArcAsyncDerivedInner>>,
+    loading: Arc<AtomicBool>,
+}
+
 // This helps create a derived async signal.
 // It needs to be implemented as a macro because it needs to be flexible over
 // whether `fun` returns a `Future` that is `Send`. Doing it as a function would,
 // as far as I can tell, require repeating most of the function body.
 macro_rules! spawn_derived {
-    ($spawner:expr, $initial:ident, $fun:ident, $should_spawn:literal, $force_spawn:literal, $should_track:literal, $source:expr) => {{
+    ($spawner:expr, $value:ident, $is_ready:ident, $fun:ident, $should_spawn:ident, $should_track:ident, $source:ident) => {{
         let (notifier, mut rx) = channel();
-
-        let is_ready = $initial.is_some() && !$force_spawn;
 
         let owner = Owner::new();
         let inner = Arc::new(RwLock::new(ArcAsyncDerivedInner {
@@ -278,18 +301,17 @@ macro_rules! spawn_derived {
             suspenses: Vec::new(),
             pending_suspenses: Vec::new()
         }));
-        let value = Arc::new(AsyncRwLock::new($initial));
         let wakers = Arc::new(RwLock::new(Vec::new()));
 
-        let this = ArcAsyncDerived {
-            #[cfg(any(debug_assertions, leptos_debuginfo))]
-            defined_at: Location::caller(),
-            value: Arc::clone(&value),
+        let this = UntypedAsyncDerived {
             wakers,
             inner: Arc::clone(&inner),
-            loading: Arc::new(AtomicBool::new(!is_ready)),
+            loading: Arc::new(AtomicBool::new(!$is_ready)),
         };
-        let any_subscriber = this.to_any_subscriber();
+        let any_subscriber = AnySubscriber(
+            Arc::as_ptr(&inner) as usize,
+            Arc::downgrade(&inner) as Weak<dyn Subscriber + Send + Sync>,
+        );
         let initial_fut = if $should_track {
             owner.with_cleanup(|| {
                 any_subscriber
@@ -298,7 +320,7 @@ macro_rules! spawn_derived {
         } else {
             owner.with_cleanup(|| {
                 any_subscriber
-                    .with_observer_untracked(|| ScopedFuture::new($fun()))
+                    .with_observer_untracked(|| ScopedFuture::new_untracked_with_diagnostics($fun()))
             })
         };
         #[cfg(feature = "sandboxed-arenas")]
@@ -306,7 +328,7 @@ macro_rules! spawn_derived {
         let mut initial_fut = Box::pin(initial_fut);
 
         let (was_ready, mut initial_fut) = {
-            if is_ready {
+            if $is_ready {
                 (true, None)
             } else {
                 // if we don't already know that it's ready, we need to poll once, initially
@@ -317,11 +339,13 @@ macro_rules! spawn_derived {
                         inner.write().or_poisoned().notifier.notify();
                         (false, Some(initial_fut))
                     }
-                    Some(orig_value) => {
+                    Some(StoreValue(store)) => {
                         let mut guard = this.inner.write().or_poisoned();
 
                         guard.state = AsyncDerivedState::Clean;
-                        *value.blocking_write() = orig_value;
+                        // nothing else can hold the lock of a value that was just created
+                        let stored = store.now_or_never();
+                        debug_assert!(stored.is_some());
                         this.loading.store(false, Ordering::Relaxed);
                         (true, None)
                     }
@@ -342,12 +366,11 @@ macro_rules! spawn_derived {
         }
 
         if let Some(source) = $source {
-            any_subscriber.with_observer(|| source.track());
+            any_subscriber.with_observer(source);
         }
 
         if $should_spawn {
             $spawner({
-                let value = Arc::downgrade(&this.value);
                 let inner = Arc::downgrade(&this.inner);
                 let wakers = Arc::downgrade(&this.wakers);
                 let loading = Arc::downgrade(&this.loading);
@@ -377,8 +400,8 @@ macro_rules! spawn_derived {
                                 .with_observer_untracked(needs_rerun)
                         };
                         if update_if_necessary || first_run.is_some() {
-                            match (value.upgrade(), inner.upgrade(), wakers.upgrade(), loading.upgrade()) {
-                                (Some(value), Some(inner), Some(wakers), Some(loading)) => {
+                            match ($value.upgrade(), inner.upgrade(), wakers.upgrade(), loading.upgrade()) {
+                                (Some(_value), Some(inner), Some(wakers), Some(loading)) => {
                                     // generate new Future
                                     let owner = inner.read().or_poisoned().owner.clone();
                                     let fut = initial_fut.take().unwrap_or_else(|| {
@@ -391,7 +414,7 @@ macro_rules! spawn_derived {
                                         } else {
                                             owner.with_cleanup(|| {
                                                 any_subscriber
-                                                    .with_observer_untracked(|| ScopedFuture::new($fun()))
+                                                    .with_observer_untracked(|| ScopedFuture::new_untracked_with_diagnostics($fun()))
                                             })
                                         };
                                         #[cfg(feature = "sandboxed-arenas")]
@@ -423,7 +446,7 @@ macro_rules! spawn_derived {
                                         version
                                     };
 
-                                    let new_value = fut.await;
+                                    let StoreValue(store) = fut.await;
 
                                     let latest_version = {
                                         let mut guard = inner.write().or_poisoned();
@@ -434,7 +457,8 @@ macro_rules! spawn_derived {
                                     };
 
                                     if latest_version == this_version {
-                                        Self::set_inner_value(new_value, value, wakers, inner, loading, Some(ready_tx)).await;
+                                        store.await;
+                                        UntypedAsyncDerived::notify_subs(&wakers, &inner, &loading, Some(ready_tx));
                                     }
                                 }
                                 _ => break,
@@ -453,23 +477,50 @@ macro_rules! spawn_derived {
             });
         }
 
-        (this, is_ready)
+        this
     }};
 }
 
-impl<T: 'static> ArcAsyncDerived<T> {
-    async fn set_inner_value(
-        new_value: SendOption<T>,
-        value: Arc<AsyncRwLock<SendOption<T>>>,
-        wakers: Arc<RwLock<Vec<Waker>>>,
-        inner: Arc<RwLock<ArcAsyncDerivedInner>>,
-        loading: Arc<AtomicBool>,
-        ready_tx: Option<oneshot::Sender<()>>,
-    ) {
-        *value.write().await.deref_mut() = new_value;
-        Self::notify_subs(&wakers, &inner, &loading, ready_tx);
-    }
+// These are not generic, so that the code above is only compiled twice, and not again for every
+// value type and `Future`.
+fn start_load(
+    load: Load,
+    value: Weak<dyn Send + Sync>,
+    is_ready: bool,
+    should_track: bool,
+    source: Option<&dyn Fn()>,
+) -> UntypedAsyncDerived {
+    let should_spawn = true;
+    spawn_derived!(
+        crate::spawn,
+        value,
+        is_ready,
+        load,
+        should_spawn,
+        should_track,
+        source
+    )
+}
 
+fn start_local_load(
+    load: LocalLoad,
+    value: Weak<dyn Send + Sync>,
+    should_spawn: bool,
+) -> UntypedAsyncDerived {
+    let (is_ready, should_track) = (false, true);
+    let source = None::<&dyn Fn()>;
+    spawn_derived!(
+        crate::spawn_local,
+        value,
+        is_ready,
+        load,
+        should_spawn,
+        should_track,
+        source
+    )
+}
+
+impl UntypedAsyncDerived {
     fn notify_subs(
         wakers: &Arc<RwLock<Vec<Waker>>>,
         inner: &Arc<RwLock<ArcAsyncDerivedInner>>,
@@ -516,6 +567,79 @@ impl<T: 'static> ArcAsyncDerived<T> {
 }
 
 impl<T: 'static> ArcAsyncDerived<T> {
+    #[track_caller]
+    fn from_untyped(
+        value: Arc<AsyncRwLock<SendOption<T>>>,
+        untyped: UntypedAsyncDerived,
+    ) -> Self {
+        Self {
+            #[cfg(any(debug_assertions, leptos_debuginfo))]
+            defined_at: Location::caller(),
+            value,
+            wakers: untyped.wakers,
+            inner: untyped.inner,
+            loading: untyped.loading,
+        }
+    }
+
+    #[track_caller]
+    fn new_send<Fut>(
+        initial_value: Option<T>,
+        fun: impl Fn() -> Fut + Send + Sync + 'static,
+        is_ready: bool,
+        should_track: bool,
+        source: Option<&dyn Fn()>,
+    ) -> Self
+    where
+        T: Send + Sync + 'static,
+        Fut: Future<Output = T> + Send + 'static,
+    {
+        let value = Arc::new(AsyncRwLock::new(SendOption::new(initial_value)));
+        let weak = Arc::downgrade(&value);
+        let load = Box::new({
+            let weak = Weak::clone(&weak);
+            move || {
+                let fut = fun();
+                let value = Weak::clone(&weak);
+                Box::pin(async move {
+                    store_value(value, SendOption::new(Some(fut.await)))
+                })
+                    as Pin<Box<dyn Future<Output = StoreValue> + Send>>
+            }
+        });
+        Self::from_untyped(
+            value,
+            start_load(load, weak, is_ready, should_track, source),
+        )
+    }
+
+    #[track_caller]
+    fn new_local<Fut>(
+        initial_value: Option<T>,
+        fun: impl Fn() -> Fut + 'static,
+        should_spawn: bool,
+    ) -> Self
+    where
+        Fut: Future<Output = T> + 'static,
+    {
+        let value =
+            Arc::new(AsyncRwLock::new(SendOption::new_local(initial_value)));
+        let weak = Arc::downgrade(&value);
+        let load = Box::new({
+            let weak = Weak::clone(&weak);
+            move || {
+                let fut = fun();
+                let value = Weak::clone(&weak);
+                Box::pin(async move {
+                    store_value(value, SendOption::new_local(Some(fut.await)))
+                }) as Pin<Box<dyn Future<Output = StoreValue>>>
+            }
+        });
+        Self::from_untyped(value, start_local_load(load, weak, should_spawn))
+    }
+}
+
+impl<T: 'static> ArcAsyncDerived<T> {
     /// Creates a new async derived computation.
     ///
     /// This runs eagerly: i.e., calls `fun` once when created and immediately spawns the `Future`
@@ -540,24 +664,7 @@ impl<T: 'static> ArcAsyncDerived<T> {
         T: Send + Sync + 'static,
         Fut: Future<Output = T> + Send + 'static,
     {
-        let fun = move || {
-            let fut = fun();
-            let fut = async move { SendOption::new(Some(fut.await)) };
-            #[cfg(feature = "sandboxed-arenas")]
-            let fut = Sandboxed::new(fut);
-            fut
-        };
-        let initial_value = SendOption::new(initial_value);
-        let (this, _) = spawn_derived!(
-            crate::spawn,
-            initial_value,
-            fun,
-            true,
-            true,
-            true,
-            None::<ArcTrigger>
-        );
-        this
+        Self::new_send(initial_value, fun, false, true, None)
     }
 
     /// Creates a new async derived computation with an initial value, and does not spawn a task
@@ -577,27 +684,14 @@ impl<T: 'static> ArcAsyncDerived<T> {
         Fut: Future<Output = T> + Send + 'static,
         S: Track,
     {
-        let fun = move || {
-            let fut = fun();
-            let fut =
-                ScopedFuture::new_untracked_with_diagnostics(async move {
-                    SendOption::new(Some(fut.await))
-                });
-            #[cfg(feature = "sandboxed-arenas")]
-            let fut = Sandboxed::new(fut);
-            fut
-        };
-        let initial_value = SendOption::new(initial_value);
-        let (this, _) = spawn_derived!(
-            crate::spawn,
+        let is_ready = initial_value.is_some();
+        Self::new_send(
             initial_value,
             fun,
-            true,
+            is_ready,
             false,
-            false,
-            Some(source)
-        );
-        this
+            Some(&|| source.track()),
+        )
     }
 
     /// Creates a new async derived computation that will be guaranteed to run on the current
@@ -625,24 +719,7 @@ impl<T: 'static> ArcAsyncDerived<T> {
         T: 'static,
         Fut: Future<Output = T> + 'static,
     {
-        let fun = move || {
-            let fut = fun();
-            let fut = async move { SendOption::new_local(Some(fut.await)) };
-            #[cfg(feature = "sandboxed-arenas")]
-            let fut = Sandboxed::new(fut);
-            fut
-        };
-        let initial_value = SendOption::new_local(initial_value);
-        let (this, _) = spawn_derived!(
-            crate::spawn_local,
-            initial_value,
-            fun,
-            true,
-            true,
-            true,
-            None::<ArcTrigger>
-        );
-        this
+        Self::new_local(initial_value, fun, true)
     }
 
     /// Returns a `Future` that is ready when this resource has next finished loading.
@@ -663,24 +740,7 @@ impl<T: 'static> ArcAsyncDerived<T> {
         T: 'static,
         Fut: Future<Output = T> + 'static,
     {
-        let initial = SendOption::new_local(None::<T>);
-        let fun = move || {
-            let fut = fun();
-            let fut = async move { SendOption::new_local(Some(fut.await)) };
-            #[cfg(feature = "sandboxed-arenas")]
-            let fut = Sandboxed::new(fut);
-            fut
-        };
-        let (this, _) = spawn_derived!(
-            crate::spawn_local,
-            initial,
-            fun,
-            false,
-            false,
-            true,
-            None::<ArcTrigger>
-        );
-        this
+        Self::new_local(None, fun, false)
     }
 }
 
@@ -689,13 +749,17 @@ impl<T: 'static> ReadUntracked for ArcAsyncDerived<T> {
         ReadGuard<Option<T>, Mapped<AsyncPlain<SendOption<T>>, Option<T>>>;
 
     fn try_read_untracked(&self) -> Option<Self::Value> {
-        if let Some(suspense_context) = use_context::<SuspenseContext>() {
+        /// codegen optimisation:
+        fn register(
+            suspense_context: SuspenseContext,
+            ready: AsyncDerivedReadyFuture,
+            inner: &RwLock<ArcAsyncDerivedInner>,
+        ) {
             // create a handle to register it with suspense
             let handle = suspense_context.task_id();
 
             // check if the task is *already* ready
-            let mut ready =
-                Box::pin(SpecialNonReactiveFuture::new(self.ready()));
+            let mut ready = Box::pin(SpecialNonReactiveFuture::new(ready));
             match ready.as_mut().now_or_never() {
                 Some(_) => {
                     // if it's already ready, drop the handle immediately
@@ -704,7 +768,7 @@ impl<T: 'static> ReadUntracked for ArcAsyncDerived<T> {
                 }
                 None => {
                     let handle = SharedTaskHandle::new(handle);
-                    self.inner
+                    inner
                         .write()
                         .or_poisoned()
                         .pending_suspenses
@@ -717,11 +781,10 @@ impl<T: 'static> ReadUntracked for ArcAsyncDerived<T> {
             }
 
             // register the suspense context with our list of them, to be notified later if this re-runs
-            self.inner
-                .write()
-                .or_poisoned()
-                .suspenses
-                .push(suspense_context);
+            inner.write().or_poisoned().suspenses.push(suspense_context);
+        }
+        if let Some(suspense_context) = use_context::<SuspenseContext>() {
+            register(suspense_context, self.ready(), &self.inner);
         }
         AsyncPlain::try_new(&self.value).map(|plain| {
             ReadGuard::new(Mapped::new_with_guard(plain, |v| v.deref()))
@@ -731,7 +794,12 @@ impl<T: 'static> ReadUntracked for ArcAsyncDerived<T> {
 
 impl<T: 'static> Notify for ArcAsyncDerived<T> {
     fn notify(&self) {
-        Self::notify_subs(&self.wakers, &self.inner, &self.loading, None);
+        UntypedAsyncDerived::notify_subs(
+            &self.wakers,
+            &self.inner,
+            &self.loading,
+            None,
+        );
     }
 }
 
