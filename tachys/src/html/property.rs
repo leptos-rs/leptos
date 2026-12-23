@@ -3,9 +3,7 @@ use super::attribute::{
     maybe_next_attr_erasure_macros::next_attr_output_type,
 };
 use crate::{
-    html::attribute::{
-        NamedAttributeKey, maybe_next_attr_erasure_macros::next_attr_combine,
-    },
+    html::attribute::maybe_next_attr_erasure_macros::next_attr_combine,
     renderer::Rndr,
     view::{Position, ToTemplate},
 };
@@ -55,7 +53,7 @@ where
     const MIN_LENGTH: usize = 0;
 
     type AsyncOutput = Self;
-    type State = P::State;
+    type State = (K, P::State);
     type Cloneable = Property<Arc<str>, P::Cloneable>;
     type CloneableOwned = Property<Arc<str>, P::CloneableOwned>;
 
@@ -77,24 +75,30 @@ where
         self,
         el: &crate::renderer::types::Element,
     ) -> Self::State {
-        self.value
+        let state = self
+            .value
             .expect(super::FEATURE_CONFLICT_DIAGNOSTIC)
             .take()
-            .hydrate::<FROM_SERVER>(el, self.key.as_ref())
+            .hydrate::<FROM_SERVER>(el, self.key.as_ref());
+        (self.key, state)
     }
 
     fn build(self, el: &crate::renderer::types::Element) -> Self::State {
-        self.value
+        let state = self
+            .value
             .expect(super::FEATURE_CONFLICT_DIAGNOSTIC)
             .take()
-            .build(el, self.key.as_ref())
+            .build(el, self.key.as_ref());
+        (self.key, state)
     }
 
     fn rebuild(self, state: &mut Self::State) {
+        let (key, state) = state;
         self.value
             .expect(super::FEATURE_CONFLICT_DIAGNOSTIC)
             .take()
-            .rebuild(state, self.key.as_ref())
+            .rebuild(state, self.key.as_ref());
+        *key = self.key;
     }
 
     fn into_cloneable(self) -> Self::Cloneable {
@@ -121,10 +125,8 @@ where
         self
     }
 
-    fn keys(&self) -> Vec<NamedAttributeKey> {
-        vec![NamedAttributeKey::Property(
-            self.key.as_ref().to_string().into(),
-        )]
+    fn can_rebuild(&self, (key, _): &Self::State) -> bool {
+        self.key.as_ref() == key.as_ref()
     }
 }
 

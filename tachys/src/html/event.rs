@@ -1,7 +1,6 @@
 use crate::{
     html::attribute::{
-        Attribute, NamedAttributeKey,
-        maybe_next_attr_erasure_macros::next_attr_combine,
+        Attribute, maybe_next_attr_erasure_macros::next_attr_combine,
     },
     renderer::{CastFrom, RemoveEventHandler, Rndr},
     view::{Position, ToTemplate},
@@ -393,10 +392,6 @@ where
 
     async fn resolve(self) -> Self::AsyncOutput {
         self
-    }
-
-    fn keys(&self) -> Vec<NamedAttributeKey> {
-        vec![]
     }
 }
 

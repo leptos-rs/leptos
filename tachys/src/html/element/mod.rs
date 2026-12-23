@@ -320,20 +320,21 @@ where
         // check whether the tag is the same, for custom elements
         // because this is const `false` for all other element types,
         // the compiler should be able to optimize it out
-        if E::TAG.is_empty() {
-            // see https://github.com/leptos-rs/leptos/issues/4412
-            let new_tag = self.tag.tag();
+        //
+        // this is not particularly efficient, but it saves us from
+        // having to keep track of the tag name for every element state
+        // see https://github.com/leptos-rs/leptos/issues/4412
+        // `tagName` is uppercase for HTML elements, so this compares without case
+        let tag_changed = E::TAG.is_empty()
+            && !self.tag.tag().eq_ignore_ascii_case(&state.el.tag_name());
 
-            // this is not particularly efficient, but it saves us from
-            // having to keep track of the tag name for every element state
-            let old_tag = state.el.tag_name();
-            if new_tag != old_tag {
-                let mut new_state = self.build();
-                state.insert_before_this(&mut new_state);
-                state.unmount();
-                *state = new_state;
-                return;
-            }
+        // if the old attributes can't be updated in place, start again with a new element
+        if tag_changed || !self.attributes.can_rebuild(&state.attrs) {
+            let mut new_state = self.build();
+            state.insert_before_this(&mut new_state);
+            state.unmount();
+            *state = new_state;
+            return;
         }
 
         // rebuild attributes and children for any element

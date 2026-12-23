@@ -1,10 +1,9 @@
 use super::{Attribute, NextAttribute};
 use crate::{
     erased::{Erased, ErasedLocal},
-    html::attribute::NamedAttributeKey,
-    renderer::{Rndr, dom::Element},
+    renderer::dom::Element,
 };
-use std::{any::TypeId, fmt::Debug, mem};
+use std::{any::TypeId, fmt::Debug};
 #[cfg(feature = "ssr")]
 use std::{future::Future, pin::Pin};
 
@@ -29,7 +28,7 @@ pub struct AnyAttribute {
     resolve: fn(Erased) -> Pin<Box<dyn Future<Output = AnyAttribute> + Send>>,
     #[cfg(feature = "ssr")]
     dry_resolve: fn(&mut Erased),
-    keys: fn(&Erased) -> Vec<NamedAttributeKey>,
+    can_rebuild: fn(&Erased, &AnyAttributeState) -> bool,
 }
 
 impl Clone for AnyAttribute {
@@ -49,7 +48,6 @@ pub struct AnyAttributeState {
     type_id: TypeId,
     state: ErasedLocal,
     el: crate::renderer::types::Element,
-    keys: Vec<NamedAttributeKey>,
 }
 
 /// Converts an [`Attribute`] into [`AnyAttribute`].
@@ -90,7 +88,6 @@ where
         ) -> AnyAttributeState {
             AnyAttributeState {
                 type_id: TypeId::of::<T>(),
-                keys: value.get_ref::<T>().keys(),
                 state: ErasedLocal::new(value.into_inner::<T>().build(&el)),
                 el,
             }
@@ -103,7 +100,6 @@ where
         ) -> AnyAttributeState {
             AnyAttributeState {
                 type_id: TypeId::of::<T>(),
-                keys: value.get_ref::<T>().keys(),
                 state: ErasedLocal::new(
                     value.into_inner::<T>().hydrate::<true>(&el),
                 ),
@@ -118,7 +114,6 @@ where
         ) -> AnyAttributeState {
             AnyAttributeState {
                 type_id: TypeId::of::<T>(),
-                keys: value.get_ref::<T>().keys(),
                 state: ErasedLocal::new(
                     value.into_inner::<T>().hydrate::<false>(&el),
                 ),
@@ -149,10 +144,13 @@ where
             async move {value.into_inner::<T>().resolve().await.into_any_attr()}.boxed()
         }
 
-        fn keys<T: Attribute + 'static>(
+        fn can_rebuild<T: Attribute + 'static>(
             value: &Erased,
-        ) -> Vec<NamedAttributeKey> {
-            value.get_ref::<T>().keys()
+            state: &AnyAttributeState,
+        ) -> bool {
+            value
+                .get_ref::<T>()
+                .can_rebuild(state.state.get_ref::<T::State>())
         }
 
         let value = self.into_cloneable_owned();
@@ -173,7 +171,7 @@ where
             resolve: resolve::<T::CloneableOwned>,
             #[cfg(feature = "ssr")]
             dry_resolve: dry_resolve::<T::CloneableOwned>,
-            keys: keys::<T::CloneableOwned>,
+            can_rebuild: can_rebuild::<T::CloneableOwned>,
         }
     }
 }
@@ -285,8 +283,8 @@ impl Attribute for AnyAttribute {
         );
     }
 
-    fn keys(&self) -> Vec<NamedAttributeKey> {
-        (self.keys)(&self.value)
+    fn can_rebuild(&self, state: &Self::State) -> bool {
+        self.type_id == state.type_id && (self.can_rebuild)(&self.value, state)
     }
 }
 
@@ -373,32 +371,16 @@ impl Attribute for Vec<AnyAttribute> {
     }
 
     fn rebuild(self, state: &mut Self::State) {
-        let (el, state) = state;
-        for old in mem::take(state) {
-            for key in old.keys {
-                match key {
-                    NamedAttributeKey::InnerHtml => {
-                        Rndr::set_inner_html(&old.el, "");
-                    }
-                    NamedAttributeKey::Property(prop_name) => {
-                        // a form control stores `undefined` as the text
-                        // "undefined", so its `value` is reset to ""
-                        let reset = if prop_name == "value" {
-                            wasm_bindgen::JsValue::from_str("")
-                        } else {
-                            wasm_bindgen::JsValue::UNDEFINED
-                        };
-                        Rndr::set_property_or_value(
-                            &old.el, &prop_name, &reset,
-                        );
-                    }
-                    NamedAttributeKey::Attribute(key) => {
-                        Rndr::remove_attribute(&old.el, &key);
-                    }
-                }
+        if self.can_rebuild(state) {
+            for (attr, state) in self.into_iter().zip(&mut state.1) {
+                attr.rebuild(state);
             }
+        } else {
+            let (el, state) = state;
+            // drop the old states first
+            state.clear();
+            state.extend(self.into_iter().map(|attr| attr.build(el)));
         }
-        *state = self.into_iter().map(|s| s.build(el)).collect();
     }
 
     fn into_cloneable(self) -> Self::Cloneable {
@@ -438,7 +420,11 @@ impl Attribute for Vec<AnyAttribute> {
         );
     }
 
-    fn keys(&self) -> Vec<NamedAttributeKey> {
-        self.iter().flat_map(|s| s.keys()).collect()
+    fn can_rebuild(&self, (_, state): &Self::State) -> bool {
+        self.len() == state.len()
+            && self
+                .iter()
+                .zip(state)
+                .all(|(attr, state)| attr.can_rebuild(state))
     }
 }

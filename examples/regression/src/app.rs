@@ -1,10 +1,13 @@
 use crate::issue_4005::Routes4005;
 use crate::issue_4088::Routes4088;
 use crate::issue_4217::Routes4217;
+use crate::issue_4268::Routes4268;
 use crate::issue_4285::Routes4285;
 use crate::issue_4296::Routes4296;
 use crate::issue_4324::Routes4324;
+use crate::issue_4412::Routes4412;
 use crate::issue_4492::Routes4492;
+use crate::issue_4512::Routes4512;
 use crate::issue_4881::Routes4881;
 use crate::issue_4897::Routes4897;
 use crate::issue_4908::Routes4908;
@@ -17,6 +20,7 @@ use crate::issue_4992::Routes4992;
 use crate::issue_5000::Routes5000;
 use crate::issue_5052::Routes5052;
 use crate::issue_5054::Routes5054;
+use crate::issue_5081::Routes5081;
 use crate::pr_4015::Routes4015;
 use crate::pr_4091::Routes4091;
 use crate::pr_4861::Routes4861;
@@ -95,6 +99,10 @@ pub fn App() -> impl IntoView {
                     <Routes5054/>
                     <Routes5060/>
                     <Routes5072/>
+                    <Routes5081/>
+                    <Routes4268/>
+                    <Routes4512/>
+                    <Routes4412/>
                 </Routes>
             </main>
         </Router>
@@ -147,6 +155,12 @@ fn HomePage() -> impl IntoView {
                 <li><a href="/5060/flat">"5060-flat"</a></li>
                 <li><a href="/5060/recreated/1/posts">"5060-recreated"</a></li>
                 <li><a href="/5072/1/posts">"5072"</a></li>
+                <li><a href="/5081">"5081"</a></li>
+                <li><a href="/4268/views">"4268-views"</a></li>
+                <li><a href="/4268/either">"4268-either"</a></li>
+                <li><a href="/4268/custom">"4268-custom"</a></li>
+                <li><a href="/4512">"4512"</a></li>
+                <li><a href="/4412">"4412"</a></li>
             </ul>
         </nav>
     }

@@ -54,7 +54,8 @@ struct HtmlViewState<At>
 where
     At: Attribute,
 {
-    attributes: At::State,
+    // only `None` while the attributes are being replaced
+    attributes: Option<At::State>,
 }
 
 impl<At> Render for HtmlView<At>
@@ -68,13 +69,22 @@ where
             .document_element()
             .expect("there to be a <html> element");
 
-        let attributes = self.attributes.build(&el);
+        let attributes = Some(self.attributes.build(&el));
 
         HtmlViewState { attributes }
     }
 
     fn rebuild(self, state: &mut Self::State) {
-        self.attributes.rebuild(&mut state.attributes);
+        match &mut state.attributes {
+            Some(old) if self.attributes.can_rebuild(old) => {
+                self.attributes.rebuild(old)
+            }
+            // the <html> element can't be replaced, so this leaves the old attributes in place
+            old => {
+                *old = None;
+                *state = self.build();
+            }
+        }
     }
 }
 
@@ -145,7 +155,7 @@ where
             .document_element()
             .expect("there to be a <html> element");
 
-        let attributes = self.attributes.hydrate::<FROM_SERVER>(&el);
+        let attributes = Some(self.attributes.hydrate::<FROM_SERVER>(&el));
 
         HtmlViewState { attributes }
     }

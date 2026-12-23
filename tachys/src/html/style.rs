@@ -5,9 +5,7 @@ use super::attribute::{
 #[cfg(all(feature = "nightly", rustc_nightly))]
 use crate::view::static_types::Static;
 use crate::{
-    html::attribute::{
-        NamedAttributeKey, maybe_next_attr_erasure_macros::next_attr_combine,
-    },
+    html::attribute::maybe_next_attr_erasure_macros::next_attr_combine,
     renderer::{Rndr, dom::CssStyleDeclaration},
     view::{Position, ToTemplate},
 };
@@ -101,10 +99,6 @@ where
         Style {
             style: self.style.resolve().await,
         }
-    }
-
-    fn keys(&self) -> Vec<NamedAttributeKey> {
-        vec![NamedAttributeKey::Attribute("style".into())]
     }
 }
 
