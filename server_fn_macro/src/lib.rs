@@ -580,7 +580,6 @@ impl ServerFnCall {
     /// Generate the implementation for the server function trait.
     fn server_fn_impl(&self) -> TokenStream2 {
         let server_fn_path = self.server_fn_path();
-        let struct_name = self.struct_name();
 
         let protocol = self.protocol();
         let middlewares = &self.body.middlewares;
@@ -626,38 +625,18 @@ impl ServerFnCall {
 
         // run_body in the trait implementation
         let run_body = if cfg!(feature = "ssr") {
-            let destructure =
-                if let Some(wrapper) = self.args.custom_wrapper.as_ref() {
-                    quote! {
-                        let #wrapper(#struct_name { #(#field_names),* }) = self;
-                    }
-                } else {
-                    quote! {
-                        let #struct_name { #(#field_names),* } = self;
-                    }
-                };
-            let dummy_name = self.body.to_dummy_ident();
-
-            // using the impl Future syntax here is thanks to Actix
-            //
-            // if we use Actix types inside the function, here, it becomes !Send
-            // so we need to add SendWrapper, because Actix won't actually send it anywhere
-            // but if we used SendWrapper in an async fn, the types don't work out because it
-            // becomes impl Future<Output = SendWrapper<_>>
-            //
-            // however, SendWrapper<Future<Output = T>> impls Future<Output = T>
-            let body = quote! {
-                async move {
-                    #destructure
-                    #dummy_name(#(#field_names),*).await
-                }
+            let fn_name = &self.body.ident;
+            let data = if self.args.custom_wrapper.is_some() {
+                quote! { self.0 }
+            } else {
+                quote! { self }
             };
+
+            // this reads the fields in place, because an argument can have the same name
+            // as the function: a local variable for it would shadow the function
             quote! {
-                // we need this for Actix, for the SendWrapper to count as impl Future
-                // but non-Actix will have a clippy warning otherwise
-                #[allow(clippy::manual_async_fn)]
                 fn run_body(self) -> impl std::future::Future<Output = #return_ty> + Send {
-                    #body
+                    #fn_name(#(#data.#field_names),*)
                 }
             }
         } else {
@@ -803,14 +782,37 @@ impl ServerFnCall {
 
         // the actual function definition
         if cfg!(feature = "ssr") {
-            let dummy_name = body.to_dummy_ident();
+            let ServerFnBody {
+                async_token,
+                fn_token,
+                generics,
+                block,
+                ..
+            } = body;
+            // We need to make the server function body send if actix is enabled. To
+            // do that, we wrap the body in a SendWrapper, which is an async fn that
+            // asserts that the future is always polled from the same thread.
+            // This is done here (not in `parse`) so that the configured
+            // `server_fn` path is known.
+            let block = if cfg!(feature = "actix") {
+                let server_fn_path = self.server_fn_path();
+                quote! {
+                    {
+                        #server_fn_path::actix::SendWrapper::new(async move {
+                            #block
+                        })
+                        .await
+                    }
+                }
+            } else {
+                block.to_token_stream()
+            };
             quote! {
                 #docs
                 #(#attrs)*
                 #(#lint_attrs)*
-                #vis async fn #fn_name(#(#fn_args),*) #output_arrow #return_ty {
-                    #dummy_name(#(#field_names),*).await
-                }
+                #vis #async_token #fn_token #fn_name #generics (#(#fn_args),*) #output_arrow #return_ty
+                #block
             }
         } else {
             let restructure = if let Some(custom_wrapper) =
@@ -841,12 +843,6 @@ impl ServerFnCall {
 
 impl ToTokens for ServerFnCall {
     fn to_tokens(&self, tokens: &mut TokenStream2) {
-        let body = &self.body;
-
-        // only emit the dummy (unmodified server-only body) for the server build
-        let dummy = cfg!(feature = "ssr")
-            .then(|| body.to_dummy_output(&self.server_fn_path()));
-
         let impl_from = self.impl_from();
 
         let deref_impl = self.deref_impl();
@@ -871,8 +867,6 @@ impl ToTokens for ServerFnCall {
             #inventory
 
             #func
-
-            #dummy
         });
     }
 }
@@ -1566,7 +1560,7 @@ impl Parse for ServerFnBody {
         let (lint_attrs, mut attrs): (Vec<_>, Vec<_>) =
             attrs.into_iter().partition(is_lint_attr);
 
-        // extract all #[middleware] attributes, removing them from signature of dummy
+        // extract all #[middleware] attributes, removing them from the function
         let mut middlewares: Vec<Middleware> = vec![];
         attrs.retain(|attr| {
             if attr.meta.path().is_ident("middleware") {
@@ -1577,9 +1571,7 @@ impl Parse for ServerFnBody {
                     true
                 }
             } else {
-                // in ssr mode, remove the "lazy" macro
-                // the lazy macro doesn't do anything on the server anyway, but it can cause confusion for rust-analyzer
-                // when the lazy macro is applied to both the function and the dummy
+                // in ssr mode, remove the "lazy" macro, which doesn't do anything on the server
                 !(cfg!(feature = "ssr") && matches!(attr.meta.path().segments.last(), Some(PathSegment { ident, .. }) if ident == "lazy") )
             }
         });
@@ -1604,54 +1596,6 @@ impl Parse for ServerFnBody {
             lint_attrs,
             middlewares,
         })
-    }
-}
-
-impl ServerFnBody {
-    fn to_dummy_ident(&self) -> Ident {
-        Ident::new(&format!("__server_{}", self.ident), self.ident.span())
-    }
-
-    fn to_dummy_output(&self, server_fn_path: &Path) -> TokenStream2 {
-        let ident = self.to_dummy_ident();
-        let Self {
-            attrs,
-            vis,
-            async_token,
-            fn_token,
-            generics,
-            inputs,
-            output_arrow,
-            return_ty,
-            block,
-            lint_attrs,
-            ..
-        } = &self;
-
-        // We need to make the server function body send if actix is enabled. To
-        // do that, we wrap the body in a SendWrapper, which is an async fn that
-        // asserts that the future is always polled from the same thread.
-        // This is done here (not in `parse`) so that the configured
-        // `server_fn` path is known.
-        let block = if cfg!(feature = "actix") {
-            quote! {
-                {
-                    #server_fn_path::actix::SendWrapper::new(async move {
-                        #block
-                    })
-                    .await
-                }
-            }
-        } else {
-            block.to_token_stream()
-        };
-        quote! {
-            #[doc(hidden)]
-            #(#attrs)*
-            #(#lint_attrs)*
-            #vis #async_token #fn_token #ident #generics ( #inputs ) #output_arrow #return_ty
-            #block
-        }
     }
 }
 
