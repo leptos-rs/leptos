@@ -21,6 +21,7 @@ use crate::issue_5000::Routes5000;
 use crate::issue_5052::Routes5052;
 use crate::issue_5054::Routes5054;
 use crate::issue_5081::Routes5081;
+use crate::keyed_lists::RoutesKeyedLists;
 use crate::pr_4015::Routes4015;
 use crate::pr_4091::Routes4091;
 use crate::pr_4861::Routes4861;
@@ -103,6 +104,7 @@ pub fn App() -> impl IntoView {
                     <Routes4268/>
                     <Routes4512/>
                     <Routes4412/>
+                    <RoutesKeyedLists/>
                 </Routes>
             </main>
         </Router>
@@ -161,6 +163,7 @@ fn HomePage() -> impl IntoView {
                 <li><a href="/4268/custom">"4268-custom"</a></li>
                 <li><a href="/4512">"4512"</a></li>
                 <li><a href="/4412">"4412"</a></li>
+                <li><a href="/keyed-lists">"keyed-lists"</a></li>
             </ul>
         </nav>
     }

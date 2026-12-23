@@ -5,13 +5,60 @@ use reactive_graph::{
     signal::{ArcRwSignal, ReadSignal},
     traits::{Set, SignalOrFn},
 };
+#[cfg(erase_components)]
+use std::any::Any;
 use std::hash::Hash;
 #[cfg(erase_components)]
-use tachys::view::any_view::{AnyView, IntoMaybeErased};
+use tachys::view::{
+    any_view::{AnyView, IntoMaybeErased},
+    keyed::ErasedKey,
+};
 use tachys::{
     reactive_graph::OwnedView,
     view::keyed::{SerializableKey, keyed},
 };
+
+#[cfg(erase_components)]
+type ErasedItem = Box<dyn Any + Send>;
+
+/// Builds a keyed list whose type does not depend on the types of its items, keys or closures, so
+/// that every list shares the same rendering and diffing code.
+#[cfg(erase_components)]
+fn erased_keyed<T, K, VFS>(
+    items: impl IntoIterator<Item = T>,
+    key: impl Fn(&T) -> K + Send + 'static,
+    view: impl Fn(usize, T) -> (VFS, OwnedView<AnyView>) + Send + 'static,
+) -> AnyView
+where
+    T: Send + 'static,
+    K: Eq + Hash + SerializableKey + 'static,
+    VFS: Fn(usize) + 'static,
+{
+    #[allow(clippy::type_complexity)]
+    fn inner<VFS: Fn(usize) + 'static>(
+        items: Vec<ErasedItem>,
+        key: Box<dyn Fn(&ErasedItem) -> ErasedKey + Send>,
+        view: Box<
+            dyn Fn(usize, ErasedItem) -> (VFS, OwnedView<AnyView>) + Send,
+        >,
+    ) -> AnyView {
+        keyed(items, key, view).into_maybe_erased()
+    }
+
+    const SAME_TYPE: &str = "items are only erased by `erased_keyed`";
+    inner(
+        items
+            .into_iter()
+            .map(|item| Box::new(item) as ErasedItem)
+            .collect(),
+        Box::new(move |item| {
+            ErasedKey::new(key(item.downcast_ref().expect(SAME_TYPE)))
+        }),
+        Box::new(move |index, item| {
+            view(index, *item.downcast().expect(SAME_TYPE))
+        }),
+    )
+}
 
 /// Iterates over children and displays them, keyed by the `key` function given.
 ///
@@ -140,19 +187,15 @@ where
     let parent = Owner::current().expect("no reactive owner");
     #[cfg(erase_components)]
     {
-        move || {
+        crate::__as_shared_reactive_fn(move || {
             let children = children.clone();
             let parent = parent.clone();
-            #[allow(clippy::type_complexity)]
-            let view_fn: Box<
-                dyn Fn(usize, T) -> (fn(usize), OwnedView<AnyView>) + Send,
-            > = Box::new(move |_, child| {
+            erased_keyed(each.run(), key.clone(), move |_, child| {
                 let owner = parent.with(Owner::new);
                 let view = owner.with(|| children(child).into_maybe_erased());
                 (drop as fn(usize), OwnedView::new_with_owner(view, owner))
-            });
-            keyed(each.run(), key.clone(), view_fn)
-        }
+            })
+        })
     }
     #[cfg(not(erase_components))]
     {
@@ -233,18 +276,10 @@ where
     let parent = Owner::current().expect("no reactive owner");
     #[cfg(erase_components)]
     {
-        move || {
+        crate::__as_shared_reactive_fn(move || {
             let children = children.clone();
             let parent = parent.clone();
-            #[allow(clippy::type_complexity)]
-            let view_fn: Box<
-                dyn Fn(
-                        usize,
-                        T,
-                    )
-                        -> (Box<dyn Fn(usize) + Send>, OwnedView<AnyView>)
-                    + Send,
-            > = Box::new(move |index, child| {
+            erased_keyed(each.run(), key.clone(), move |index, child| {
                 let owner = parent.with(Owner::new);
                 let (index, set_index) = ArcRwSignal::new(index).split();
                 let view = owner
@@ -254,9 +289,8 @@ where
                         as Box<dyn Fn(usize) + Send>,
                     OwnedView::new_with_owner(view, owner),
                 )
-            });
-            keyed(each.run(), key.clone(), view_fn)
-        }
+            })
+        })
     }
     #[cfg(not(erase_components))]
     {
