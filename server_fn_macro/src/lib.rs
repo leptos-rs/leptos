@@ -555,7 +555,7 @@ impl ServerFnCall {
                     #fn_path
                 )
             }
-        } else {
+        } else if enable_server_fn_mod_path {
             quote! {
                 #server_fn_path::const_format::concatcp!(
                     #prefix,
@@ -564,6 +564,21 @@ impl ServerFnCall {
                     #fn_name_as_str,
                     #hash
                 )
+            }
+        } else {
+            let base = format!("{}/{fn_name_as_str}", prefix.value());
+            if enable_hash {
+                // evaluating `concatcp!` for each server function is much slower to compile
+                let len = base.len() + 20;
+                quote! {
+                    {
+                        const URL: &#server_fn_path::DefaultUrl<#len> =
+                            &#server_fn_path::DefaultUrl::new(#base, #hash);
+                        URL.as_str()
+                    }
+                }
+            } else {
+                quote! { #base }
             }
         }
     }
