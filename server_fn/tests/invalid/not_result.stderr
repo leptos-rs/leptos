@@ -42,14 +42,6 @@ error[E0271]: type mismatch resolving `<FullAliasResult as ServerFn>::OutputStre
    |
    = note: this error originates in the attribute macro `server` (in Nightly builds, run with -Z macro-backtrace for more info)
 
-error[E0276]: impl has stricter requirements than trait
-  --> tests/invalid/not_result.rs:25:1
-   |
-25 | #[server]
-   | ^^^^^^^^^ impl has extra requirement `Vec<Arc<(dyn Layer<<BrowserMockServer as Server<<FullAliasResult as ServerFn>::Error>>::Request, <BrowserMockServer as Server<<FullAliasResult as ServerFn>::Error>>::Response> + 'static)>> well-formed`
-   |
-   = note: this error originates in the attribute macro `server` (in Nightly builds, run with -Z macro-backtrace for more info)
-
 error[E0271]: type mismatch resolving `<FullAliasResult as ServerFn>::Output == _`
   --> tests/invalid/not_result.rs:26:37
    |
@@ -92,14 +84,6 @@ note: required by a bound in `ServerFn::run_body::{anon_assoc#0}`
    |     ) -> impl Future<Output = Result<Self::Output, Self::Error>> + Send;
    |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `ServerFn::run_body::{anon_assoc#0}`
 
-error: the type `Vec<Arc<(dyn Layer<<BrowserMockServer as Server<<FullAliasResult as ServerFn>::Error>>::Request, <BrowserMockServer as Server<<FullAliasResult as ServerFn>::Error>>::Response> + 'static)>>` is not well-formed
-  --> tests/invalid/not_result.rs:25:1
-   |
-25 | #[server]
-   | ^^^^^^^^^
-   |
-   = note: this error originates in the attribute macro `server` (in Nightly builds, run with -Z macro-backtrace for more info)
-
 error[E0277]: CustomError is not a `Result` or aliased `Result`. Server functions must return a `Result` or aliased `Result`.
   --> tests/invalid/not_result.rs:25:1
    |
@@ -134,15 +118,3 @@ error[E0308]: mismatched types
            found associated type `<impl Future<Output = Result<<FullAliasResult as ServerFn>::Output, <FullAliasResult as ServerFn>::Error>> + Send as Future>::Output`
    = help: consider constraining the associated type `<impl Future<Output = Result<<FullAliasResult as ServerFn>::Output, <FullAliasResult as ServerFn>::Error>> + Send as Future>::Output` to `CustomError`
    = note: for more information, visit https://doc.rust-lang.org/book/ch19-03-advanced-traits.html
-
-error[E0271]: type mismatch resolving `<FullAliasResult as ServerFn>::Error == _`
-  --> tests/invalid/not_result.rs:25:1
-   |
-25 | #[server]
-   | ^^^^^^^^^
-   | |
-   | value returned here
-   | types differ
-   | type mismatch resolving `<FullAliasResult as ServerFn>::Error == _`
-   |
-   = note: this error originates in the attribute macro `server` (in Nightly builds, run with -Z macro-backtrace for more info)
