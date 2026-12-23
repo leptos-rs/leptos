@@ -22,7 +22,6 @@ mod issue_5000;
 mod issue_5052;
 mod issue_5054;
 mod issue_5081;
-mod keyed_lists;
 mod pr_4015;
 mod pr_4091;
 mod pr_4861;
@@ -33,6 +32,7 @@ mod pr_5036;
 mod pr_5042;
 mod pr_5060;
 mod pr_5072;
+mod pr_5086;
 
 #[cfg(feature = "hydrate")]
 #[wasm_bindgen::prelude::wasm_bindgen]

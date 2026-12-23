@@ -1,9 +1,9 @@
-@check_keyed_lists
+@check_pr_5086
 Feature: Check that keyed lists and ShowLet update in the browser
 
 	Scenario: Hydrated rows keep their state when the list changes
-		Given I load the path /keyed-lists
-		When I wait 500ms
+		Given I load the path /5086
+		When I wait 1500ms
 		Then I see names has the text a0;b0;c0;end
 		And I see numbers has the text 0=1;1=2;2=3;end
 		When I click the button row-a
@@ -28,8 +28,9 @@ Feature: Check that keyed lists and ShowLet update in the browser
 
 	Scenario: Rows created in the browser behave like hydrated ones
 		Given I see the app
-		And I can access regression test keyed-lists
-		When I wait 200ms
+		When I wait 1500ms
+		And I select the link 5086
+		And I wait 200ms
 		And I click the button row-b
 		And I click the button reverse
 		And I click the button insert
@@ -37,8 +38,8 @@ Feature: Check that keyed lists and ShowLet update in the browser
 		And I see numbers has the text 0=3;1=4;2=2;3=1;end
 
 	Scenario: ShowLet follows its value
-		Given I load the path /keyed-lists
-		When I wait 500ms
+		Given I load the path /5086
+		When I wait 1500ms
 		Then I see selected has the text nothing
 		When I click the button select-x
 		Then I see selected has the text x
