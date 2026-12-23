@@ -17,6 +17,7 @@ use crate::issue_4992::Routes4992;
 use crate::issue_5000::Routes5000;
 use crate::issue_5052::Routes5052;
 use crate::issue_5054::Routes5054;
+use crate::issue_5079::Routes5079;
 use crate::pr_4015::Routes4015;
 use crate::pr_4091::Routes4091;
 use crate::pr_4861::Routes4861;
@@ -95,6 +96,7 @@ pub fn App() -> impl IntoView {
                     <Routes5054/>
                     <Routes5060/>
                     <Routes5072/>
+                    <Routes5079/>
                 </Routes>
             </main>
         </Router>
@@ -147,6 +149,8 @@ fn HomePage() -> impl IntoView {
                 <li><a href="/5060/flat">"5060-flat"</a></li>
                 <li><a href="/5060/recreated/1/posts">"5060-recreated"</a></li>
                 <li><a href="/5072/1/posts">"5072"</a></li>
+                <li><a href="/5079">"5079"</a></li>
+                <li><a href="/5079/outer">"5079-outer"</a></li>
             </ul>
         </nav>
     }

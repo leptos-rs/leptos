@@ -29,7 +29,7 @@ use tachys::{
         add_attr::AddAnyAttr,
     },
 };
-use throw_error::{Error, ErrorHook, ErrorId};
+use throw_error::{Error, ErrorHook, ErrorHookFuture, ErrorId};
 
 #[cfg(all(test, any(feature = "csr", feature = "hydrate")))]
 mod tests;
@@ -117,14 +117,20 @@ where
     let children = owner.with(|| {
         provide_context(Arc::clone(&hook));
         provide_context(suspended_children.clone());
-        #[cfg(erase_components)]
-        {
-            children.into_inner()().into_maybe_erased()
-        }
-        #[cfg(not(erase_components))]
-        {
-            children.into_inner()()
-        }
+        // the children outlive any single run of the render effect that toggles
+        // between them and the fallback, so they need an owner of their own
+        let children_owner = Owner::new();
+        let children = children_owner.with(|| {
+            #[cfg(erase_components)]
+            {
+                children.into_inner()().into_maybe_erased()
+            }
+            #[cfg(not(erase_components))]
+            {
+                children.into_inner()()
+            }
+        });
+        OwnedView::new_with_owner(children, children_owner)
     });
 
     #[cfg(erase_components)]
@@ -556,7 +562,8 @@ where
             let errors_empty = self.errors_empty.clone();
             let errors = self.errors.clone();
             let fallback_fn = Arc::clone(&fallback_fn);
-            async move {
+            let _hook = throw_error::set_error_hook(Arc::clone(&hook));
+            ErrorHookFuture::new(async move {
                 let children = children.take().unwrap();
                 let (children, fallback) = if errors_empty.get() {
                     (children.hydrate_async(&cursor, &position).await, None)
@@ -570,7 +577,7 @@ where
                 };
 
                 ErrorBoundaryViewState { children, fallback }
-            }
+            })
         };
 
         RenderEffect::new_with_async_value(
