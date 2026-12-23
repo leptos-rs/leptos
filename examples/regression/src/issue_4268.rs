@@ -1,7 +1,8 @@
 use leptos::attr::custom::custom_attribute;
 use leptos::either::Either;
 use leptos::prelude::*;
-use leptos_router::components::{ParentRoute, Route};
+use leptos_router::components::ParentRoute;
+use leptos_router::components::Route;
 use leptos_router::path;
 use leptos_router::MatchNestedRoutes;
 
