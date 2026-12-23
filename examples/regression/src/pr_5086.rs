@@ -4,13 +4,12 @@ use leptos_router::path;
 use leptos_router::MatchNestedRoutes;
 
 #[component]
-pub fn RoutesKeyedLists() -> impl MatchNestedRoutes + Clone {
-    view! { <Route path=path!("keyed-lists") view=PageKeyedLists/> }
-        .into_inner()
+pub fn Routes5086() -> impl MatchNestedRoutes + Clone {
+    view! { <Route path=path!("5086") view=Page5086/> }.into_inner()
 }
 
 #[component]
-fn PageKeyedLists() -> impl IntoView {
+fn Page5086() -> impl IntoView {
     let names = RwSignal::new(vec!["a", "b", "c"]);
     let numbers = RwSignal::new(vec![1u32, 2, 3]);
     let selected = RwSignal::new(None::<&'static str>);
