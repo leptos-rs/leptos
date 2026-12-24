@@ -19,6 +19,13 @@ pub mod dom;
 /// methods rather than directly manipulating the DOM inline.
 pub type Rndr = dom::Dom;
 
+/// Whether this is a native server build, where every call to the DOM panics.
+///
+/// Type-erased functions that need the DOM check this first, so that the compiler does not generate
+/// the rest of their code for each type.
+pub(crate) const NATIVE_SERVER: bool =
+    cfg!(all(feature = "ssr", not(target_family = "wasm")));
+
 /// Types used by the renderer.
 ///
 /// See [`Rndr`] for additional information on this rendering approach.

@@ -12,7 +12,7 @@ use crate::{
         any_attribute::{AnyAttribute, IntoAnyAttribute},
     },
     hydration::Cursor,
-    renderer::Rndr,
+    renderer::{NATIVE_SERVER, Rndr},
     ssr::StreamBuilder,
     view::RenderFlags,
 };
@@ -278,6 +278,12 @@ where
         }
 
         fn build<T: RenderHtml + 'static>(value: Erased) -> AnyViewState {
+            if NATIVE_SERVER {
+                panic!(
+                    "You are trying to build AnyView in a native build with \
+                     the `ssr` feature enabled."
+                );
+            }
             let state = ErasedLocal::new(value.into_inner::<T>().build());
             let placeholder = (!T::EXISTS).then(Rndr::create_placeholder);
             AnyViewState {
@@ -346,6 +352,12 @@ where
             value: Erased,
             state: &mut AnyViewState,
         ) {
+            if NATIVE_SERVER {
+                panic!(
+                    "You are trying to rebuild AnyView in a native build with \
+                     the `ssr` feature enabled."
+                );
+            }
             let state = state.state.get_mut::<<T as Render>::State>();
             value.into_inner::<T>().rebuild(state);
         }
