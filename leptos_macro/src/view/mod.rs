@@ -1873,7 +1873,16 @@ fn shared_reactive_closure(expr: &Expr) -> Option<TokenStream> {
         ),
         expr => is_reactive_closure(expr),
     };
-    wrap.then(|| quote! { ::leptos::__as_shared_reactive_fn(#expr) })
+    // The binding keeps `clippy::redundant_closure` quiet on `move || f()`: the
+    // lint only looks at closures that are written as a call argument.
+    wrap.then(|| {
+        quote! {
+            {
+                let __reactive_fn = #expr;
+                ::leptos::__as_shared_reactive_fn(__reactive_fn)
+            }
+        }
+    })
 }
 
 // `class=("name", move || …)` and `style=("name", move || …)`, with the
