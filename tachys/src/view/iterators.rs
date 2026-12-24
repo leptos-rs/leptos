@@ -2,6 +2,8 @@ use super::{
     Mountable, Position, PositionState, Render, RenderFlags, RenderHtml,
     add_attr::AddAnyAttr,
 };
+#[cfg(erase_components)]
+use crate::view::any_view::{AnyView, IntoAny};
 use crate::{
     html::attribute::{Attribute, any_attribute::AnyAttribute},
     hydration::Cursor,
@@ -147,6 +149,11 @@ where
 
     fn into_owned(self) -> Self::Owned {
         self.map(RenderHtml::into_owned)
+    }
+
+    #[cfg(erase_components)]
+    fn __into_any_view(self) -> AnyView {
+        AnyView::new(self.map(IntoAny::into_any))
     }
 }
 
@@ -398,6 +405,13 @@ where
         self.into_iter()
             .map(RenderHtml::into_owned)
             .collect::<Vec<_>>()
+    }
+
+    #[cfg(erase_components)]
+    fn __into_any_view(self) -> AnyView {
+        AnyView::new(
+            self.into_iter().map(IntoAny::into_any).collect::<Vec<_>>(),
+        )
     }
 }
 

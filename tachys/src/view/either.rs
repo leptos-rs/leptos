@@ -2,6 +2,8 @@ use super::{
     MarkBranch, Mountable, Position, PositionState, Render, RenderFlags,
     RenderHtml, add_attr::AddAnyAttr,
 };
+#[cfg(erase_components)]
+use crate::view::any_view::{AnyView, IntoAny};
 use crate::{
     html::attribute::{
         Attribute, NamedAttributeKey, NextAttribute,
@@ -429,6 +431,14 @@ where
             Either::Left(left) => Either::Left(left.into_owned()),
             Either::Right(right) => Either::Right(right.into_owned()),
         }
+    }
+
+    #[cfg(erase_components)]
+    fn __into_any_view(self) -> AnyView {
+        AnyView::new(match self {
+            Either::Left(left) => Either::Left(left.into_any()),
+            Either::Right(right) => Either::Right(right.into_any()),
+        })
     }
 }
 
@@ -960,6 +970,15 @@ macro_rules! tuples {
                             [<EitherOf $num>]::$ty(this.into_owned())
                         })*
                     }
+                }
+
+                #[cfg(erase_components)]
+                fn __into_any_view(self) -> AnyView {
+                    AnyView::new(match self {
+                        $([<EitherOf $num>]::$ty(this) => {
+                            [<EitherOf $num>]::$ty(this.into_any())
+                        })*
+                    })
                 }
             }
         }
