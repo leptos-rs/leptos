@@ -179,6 +179,41 @@ use std::{
 #[doc(hidden)]
 pub use xxhash_rust;
 
+/// The default URL of a server function: a base followed by a decimal hash.
+#[doc(hidden)]
+pub struct DefaultUrl<const N: usize> {
+    bytes: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> DefaultUrl<N> {
+    /// `N` is the length of `base` plus 20, the most digits a `u64` can have.
+    pub const fn new(base: &str, hash: u64) -> Self {
+        let mut bytes = [0; N];
+        let mut len = base.len();
+        bytes.split_at_mut(len).0.copy_from_slice(base.as_bytes());
+
+        let mut divisor = 1;
+        while hash / divisor >= 10 {
+            divisor *= 10;
+        }
+        while divisor > 0 {
+            bytes[len] = b'0' + (hash / divisor % 10) as u8;
+            len += 1;
+            divisor /= 10;
+        }
+        Self { bytes, len }
+    }
+
+    /// The URL as a string.
+    pub const fn as_str(&self) -> &str {
+        match std::str::from_utf8(self.bytes.split_at(self.len).0) {
+            Ok(url) => url,
+            Err(_) => unreachable!(),
+        }
+    }
+}
+
 type ServerFnServerRequest<Fn> = <<Fn as ServerFn>::Server as crate::Server<
     <Fn as ServerFn>::Error,
     <Fn as ServerFn>::InputStreamError,
@@ -1571,6 +1606,16 @@ mod tests {
 
         fn from_server_fn_error(_value: ServerFnErrorErr) -> Self {
             BadTextError
+        }
+    }
+
+    #[test]
+    fn default_url_ends_with_the_decimal_hash() {
+        for hash in [0, 9, 10, 1_000, u64::MAX] {
+            assert_eq!(
+                DefaultUrl::<26>::new("/api/a", hash).as_str(),
+                format!("/api/a{hash}")
+            );
         }
     }
 
