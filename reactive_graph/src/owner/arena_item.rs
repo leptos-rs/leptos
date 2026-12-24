@@ -45,21 +45,22 @@ where
     /// Stores the given value in the arena allocator.
     #[track_caller]
     pub fn new_with_storage(value: T) -> Self {
-        let node = {
-            Arena::with_mut(|arena| {
-                arena.insert(
-                    Box::new(S::wrap(value)) as Box<dyn Any + Send + Sync>
-                )
-            })
-        };
-        OWNER.with(|o| {
-            if let Some(owner) = o.borrow().as_ref().and_then(|o| o.upgrade()) {
-                owner.register(node);
-            }
-        });
+        /// codegen optimisation:
+        #[track_caller]
+        fn inner(value: Box<dyn Any + Send + Sync>) -> NodeId {
+            let node = Arena::with_mut(|arena| arena.insert(value));
+            OWNER.with(|o| {
+                if let Some(owner) =
+                    o.borrow().as_ref().and_then(|o| o.upgrade())
+                {
+                    owner.register(node);
+                }
+            });
+            node
+        }
 
         Self {
-            node,
+            node: inner(Box::new(S::wrap(value))),
             ty: PhantomData,
         }
     }

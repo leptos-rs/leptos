@@ -15,7 +15,7 @@ use core::fmt::Debug;
 use std::{
     hash::Hash,
     panic::Location,
-    sync::{Arc, Weak},
+    sync::{Arc, RwLock, Weak},
 };
 
 /// An efficient derived reactive value based on other reactive values.
@@ -94,7 +94,9 @@ where
 {
     #[cfg(any(debug_assertions, leptos_debuginfo))]
     defined_at: &'static Location<'static>,
-    inner: Arc<MemoInner<T, S>>,
+    /// Must always be acquired *after* the reactivity lock of `inner`
+    value: Arc<RwLock<Option<S::Wrapped>>>,
+    inner: Arc<MemoInner>,
 }
 
 impl<T: 'static> ArcMemo<T, SyncStorage>
@@ -154,18 +156,15 @@ where
     pub fn new_owning(
         fun: impl Fn(Option<T>) -> (T, bool) + Send + Sync + 'static,
     ) -> Self {
-        let inner = Arc::new_cyclic(|weak| {
-            let subscriber = AnySubscriber(
-                weak.as_ptr() as usize,
-                Weak::clone(weak) as Weak<dyn Subscriber + Send + Sync>,
-            );
-
-            MemoInner::new(Arc::new(fun), subscriber)
-        });
+        let value = Arc::new(RwLock::new(None));
         Self {
             #[cfg(any(debug_assertions, leptos_debuginfo))]
             defined_at: Location::caller(),
-            inner,
+            inner: MemoInner::new::<T, SyncStorage>(
+                Arc::clone(&value),
+                Arc::new(fun),
+            ),
+            value,
         }
     }
 }
@@ -178,6 +177,7 @@ where
         Self {
             #[cfg(any(debug_assertions, leptos_debuginfo))]
             defined_at: self.defined_at,
+            value: Arc::clone(&self.value),
             inner: Arc::clone(&self.inner),
         }
     }
@@ -328,7 +328,7 @@ where
     fn try_read_untracked(&self) -> Option<Self::Value> {
         self.update_if_necessary();
 
-        Mapped::try_new(Arc::clone(&self.inner.value), |t| {
+        Mapped::try_new(Arc::clone(&self.value), |t| {
             // safe to unwrap here because update_if_necessary
             // guarantees the value is Some
             t.as_ref().unwrap().as_borrowed()

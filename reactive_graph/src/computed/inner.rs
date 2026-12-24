@@ -8,17 +8,13 @@ use crate::{
 use or_poisoned::OrPoisoned;
 use std::{
     fmt::Debug,
-    sync::{Arc, RwLock, RwLockWriteGuard},
+    sync::{Arc, RwLock, RwLockWriteGuard, Weak},
 };
 
-pub struct MemoInner<T, S>
-where
-    S: Storage<T>,
-{
-    /// Must always be acquired *after* the reactivity lock
-    pub(crate) value: Arc<RwLock<Option<S::Wrapped>>>,
-    #[allow(clippy::type_complexity)]
-    pub(crate) fun: Arc<dyn Fn(Option<T>) -> (T, bool) + Send + Sync>,
+/// codegen optimisation: this is not generic over the type of the value
+pub struct MemoInner {
+    /// Recomputes the value, and returns whether it has changed.
+    run: Box<dyn Fn(&MemoInner) -> bool + Send + Sync>,
     pub(crate) owner: Owner,
     pub(crate) reactivity: RwLock<MemoInnerReactivity>,
 }
@@ -62,42 +58,101 @@ pub(crate) struct MemoInnerReactivity {
     pub(crate) any_subscriber: AnySubscriber,
 }
 
-impl<T, S> Debug for MemoInner<T, S>
-where
-    S: Storage<T>,
-{
+impl Debug for MemoInner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MemoInner").finish_non_exhaustive()
     }
 }
 
-impl<T: 'static, S> MemoInner<T, S>
-where
-    S: Storage<T>,
-{
+impl MemoInner {
     #[allow(clippy::type_complexity)]
-    pub fn new(
+    pub fn new<T: 'static, S: Storage<T>>(
+        value: Arc<RwLock<Option<S::Wrapped>>>,
         fun: Arc<dyn Fn(Option<T>) -> (T, bool) + Send + Sync>,
-        any_subscriber: AnySubscriber,
-    ) -> Self {
-        Self {
-            value: Arc::new(RwLock::new(None)),
-            fun,
-            owner: Owner::new(),
-            reactivity: RwLock::new(MemoInnerReactivity {
-                state: MemoState::Dirty,
-                sources: Default::default(),
-                subscribers: SubscriberSet::new(),
-                any_subscriber,
-            }),
+    ) -> Arc<Self> {
+        /// codegen optimisation:
+        fn inner(
+            run: Box<dyn Fn(&MemoInner) -> bool + Send + Sync>,
+        ) -> Arc<MemoInner> {
+            Arc::new_cyclic(|weak| MemoInner {
+                run,
+                owner: Owner::new(),
+                reactivity: RwLock::new(MemoInnerReactivity {
+                    state: MemoState::Dirty,
+                    sources: Default::default(),
+                    subscribers: SubscriberSet::new(),
+                    any_subscriber: AnySubscriber(
+                        weak.as_ptr() as usize,
+                        Weak::clone(weak) as Weak<dyn Subscriber + Send + Sync>,
+                    ),
+                }),
+            })
+        }
+
+        inner(Box::new(move |this| {
+            // No deadlock risk, because we only hold the value lock.
+            let old_value = value.write().or_poisoned().take();
+
+            let any_subscriber = this.start_run();
+            let (new_value, changed) = this.owner.with_cleanup(|| {
+                any_subscriber.with_observer(|| {
+                    fun(old_value.map(StorageAccess::into_taken))
+                })
+            });
+
+            // Two locks are acquired, so order matters.
+            let reactivity_lock = this.reactivity.write().or_poisoned();
+            {
+                // Safety: Can block endlessly if the user is has a ReadGuard on the value
+                let mut value_lock = value.write().or_poisoned();
+                *value_lock = Some(S::wrap(new_value));
+            }
+            Self::finish_run(changed, reactivity_lock);
+
+            changed
+        }))
+    }
+
+    fn start_run(&self) -> AnySubscriber {
+        let any_subscriber = {
+            let mut lock = self.reactivity.write().or_poisoned();
+
+            if !lock.state.is_running() {
+                lock.state = MemoState::Running;
+            }
+            lock.any_subscriber.clone()
+        };
+        any_subscriber.clear_sources(&any_subscriber);
+        any_subscriber
+    }
+
+    fn finish_run(
+        changed: bool,
+        mut reactivity_lock: RwLockWriteGuard<'_, MemoInnerReactivity>,
+    ) {
+        reactivity_lock.state = match reactivity_lock.state {
+            MemoState::Running => MemoState::Clean,
+            MemoState::RunningCheck => MemoState::Check,
+            MemoState::RunningDirty => MemoState::Dirty,
+            other => other,
+        };
+
+        if changed {
+            let subs = reactivity_lock.subscribers.clone();
+            drop(reactivity_lock);
+            for sub in subs {
+                // don't trigger reruns of effects/memos
+                // basically: if one of the observers has triggered this memo to
+                // run, it doesn't need to be re-triggered because of this change
+                if !Observer::is(&sub) {
+                    sub.mark_dirty();
+                }
+            }
         }
     }
 }
 
-impl<T: 'static, S> ReactiveNode for MemoInner<T, S>
-where
-    S: Storage<T>,
-{
+impl ReactiveNode for MemoInner {
     fn mark_dirty(&self) {
         let subs = {
             let mut lock = self.reactivity.write().or_poisoned();
@@ -184,80 +239,14 @@ where
         }
 
         if needs_update(&self.reactivity) {
-            // No deadlock risk, because we only hold the value lock.
-            let value = self.value.write().or_poisoned().take();
-
-            /// codegen optimisation:
-            fn inner_1(
-                reactivity: &RwLock<MemoInnerReactivity>,
-            ) -> AnySubscriber {
-                let any_subscriber = {
-                    let mut lock = reactivity.write().or_poisoned();
-
-                    if !lock.state.is_running() {
-                        lock.state = MemoState::Running;
-                    }
-                    lock.any_subscriber.clone()
-                };
-                any_subscriber.clear_sources(&any_subscriber);
-                any_subscriber
-            }
-            let any_subscriber = inner_1(&self.reactivity);
-
-            let (new_value, changed) = self.owner.with_cleanup(|| {
-                any_subscriber.with_observer(|| {
-                    (self.fun)(value.map(StorageAccess::into_taken))
-                })
-            });
-
-            // Two locks are acquired, so order matters.
-            let reactivity_lock = self.reactivity.write().or_poisoned();
-            {
-                // Safety: Can block endlessly if the user is has a ReadGuard on the value
-                let mut value_lock = self.value.write().or_poisoned();
-                *value_lock = Some(S::wrap(new_value));
-            }
-
-            /// codegen optimisation:
-            fn inner_2(
-                changed: bool,
-                mut reactivity_lock: RwLockWriteGuard<'_, MemoInnerReactivity>,
-            ) {
-                reactivity_lock.state = match reactivity_lock.state {
-                    MemoState::Running => MemoState::Clean,
-                    MemoState::RunningCheck => MemoState::Check,
-                    MemoState::RunningDirty => MemoState::Dirty,
-                    other => other,
-                };
-
-                if changed {
-                    let subs = reactivity_lock.subscribers.clone();
-                    drop(reactivity_lock);
-                    for sub in subs {
-                        // don't trigger reruns of effects/memos
-                        // basically: if one of the observers has triggered this memo to
-                        // run, it doesn't need to be re-triggered because of this change
-                        if !Observer::is(&sub) {
-                            sub.mark_dirty();
-                        }
-                    }
-                } else {
-                    drop(reactivity_lock);
-                }
-            }
-            inner_2(changed, reactivity_lock);
-
-            changed
+            (self.run)(self)
         } else {
             false
         }
     }
 }
 
-impl<T: 'static, S> Source for MemoInner<T, S>
-where
-    S: Storage<T>,
-{
+impl Source for MemoInner {
     fn add_subscriber(&self, subscriber: AnySubscriber) {
         let mut lock = self.reactivity.write().or_poisoned();
         lock.subscribers.subscribe(subscriber);
@@ -276,10 +265,7 @@ where
     }
 }
 
-impl<T: 'static, S> Subscriber for MemoInner<T, S>
-where
-    S: Storage<T>,
-{
+impl Subscriber for MemoInner {
     fn add_source(&self, source: AnySource) {
         self.reactivity.write().or_poisoned().sources.insert(source);
     }
