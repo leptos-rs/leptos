@@ -26,7 +26,8 @@ use std::{
 };
 use syn::{
     Expr::{self, Tuple},
-    ExprArray, ExprLit, ExprPath, ExprRange, Lit, LitStr, RangeLimits, Stmt,
+    ExprArray, ExprBlock, ExprLit, ExprPath, ExprRange, Lit, LitStr,
+    RangeLimits, Stmt,
     punctuated::Pair::{End, Punctuated},
     spanned::Spanned,
 };
@@ -1406,7 +1407,10 @@ pub(crate) fn attribute_absolute(
         }
         _ => after_spread.then(|| {
             let key = attribute_name(&node.key);
-            let value = &node.value();
+            let value = node.value().map(|value| {
+                shared_reactive_closure(value)
+                    .unwrap_or_else(|| quote! { #value })
+            });
             let name = &node.key.to_string();
             if name == "class" || name == "style" {
                 quote! {
@@ -1552,6 +1556,8 @@ fn class_to_tokens(
         let name = &tuple.elems[0];
         let value = &tuple.elems[1];
         if let Expr::Array(ExprArray { elems, .. }) = name {
+            let value = shared_reactive_closure(value)
+                .unwrap_or_else(|| quote! { #value });
             return elems
                 .iter()
                 .map(|elem| match elem {
@@ -1567,7 +1573,8 @@ fn class_to_tokens(
     }
 
     // default case
-    let value = attribute_value(node, false);
+    let value = shared_reactive_tuple(node)
+        .unwrap_or_else(|| attribute_value(node, false));
     if let Some(class_name) = class_name {
         Ok(quote! {
             .#class((#class_name, #value))
@@ -1584,7 +1591,8 @@ fn style_to_tokens(
     style: TokenStream,
     style_name: Option<&str>,
 ) -> TokenStream {
-    let value = attribute_value(node, false);
+    let value = shared_reactive_tuple(node)
+        .unwrap_or_else(|| attribute_value(node, false));
     if let Some(style_name) = style_name {
         quote! {
             .#style((#style_name, #value))
@@ -1816,35 +1824,14 @@ fn attribute_value(
                     };
                 }
 
-                // When `--cfg erase_components` is active and the attribute value
-                // is a syntactic zero-argument closure (`move || …` / `|| …`),
-                // wrap it in `__as_shared_reactive_fn` so downstream
-                // `IntoAttributeValue` / `IntoClass` / `IntoStyle` / `IntoProperty`
-                // impls monomorphize per output type instead of per closure type.
-                // Event handlers (`move |ev| …`) have one input so they are skipped.
-                let wrap_closure = cfg!(
-                    feature = "__internal_erase_components"
-                ) && matches!(expr, Expr::Closure(c) if c.inputs.is_empty());
+                let value = shared_reactive_closure(expr)
+                    .unwrap_or_else(|| quote! { #expr });
 
                 if matches!(expr, Expr::Lit(_)) || !is_attribute_proper {
-                    if wrap_closure {
-                        quote! {
-                            ::leptos::__as_shared_reactive_fn(#expr)
-                        }
-                    } else {
-                        quote! {
-                            #expr
-                        }
-                    }
-                } else if wrap_closure {
-                    quote! {
-                        ::leptos::prelude::IntoAttributeValue::into_attribute_value(
-                            ::leptos::__as_shared_reactive_fn(#expr)
-                        )
-                    }
+                    value
                 } else {
                     quote! {
-                        ::leptos::prelude::IntoAttributeValue::into_attribute_value(#expr)
+                        ::leptos::prelude::IntoAttributeValue::into_attribute_value(#value)
                     }
                 }
             }
@@ -1862,6 +1849,57 @@ fn attribute_value(
             }
         },
     }
+}
+
+// With `--cfg erase_components`, wraps a zero-argument closure (`move || …`,
+// bare or alone in braces) in the non-generic `__as_shared_reactive_fn`, so the
+// reactive attribute and type-erasure impls are instantiated once per output
+// type instead of once per closure type. Event handlers take an argument and
+// are left alone.
+fn shared_reactive_closure(expr: &Expr) -> Option<TokenStream> {
+    if !cfg!(feature = "__internal_erase_components") {
+        return None;
+    }
+    let is_reactive_closure =
+        |expr: &Expr| matches!(expr, Expr::Closure(c) if c.inputs.is_empty());
+    let wrap = match expr {
+        Expr::Block(ExprBlock {
+            attrs,
+            label: None,
+            block,
+        }) if attrs.is_empty() => matches!(
+            block.stmts.as_slice(),
+            [Stmt::Expr(inner, None)] if is_reactive_closure(inner)
+        ),
+        expr => is_reactive_closure(expr),
+    };
+    // The binding keeps `clippy::redundant_closure` quiet on `move || f()`: the
+    // lint only looks at closures that are written as a call argument.
+    wrap.then(|| {
+        quote! {
+            {
+                let __reactive_fn = #expr;
+                ::leptos::__as_shared_reactive_fn(__reactive_fn)
+            }
+        }
+    })
+}
+
+// `class=("name", move || …)` and `style=("name", move || …)`, with the
+// closure wrapped by `shared_reactive_closure`.
+fn shared_reactive_tuple(node: &KeyedAttribute) -> Option<TokenStream> {
+    let Some(Tuple(tuple)) = node.value() else {
+        return None;
+    };
+    if tuple.elems.len() != 2 {
+        return None;
+    }
+    let name = &tuple.elems[0];
+    if matches!(name, Expr::Array(_)) {
+        return None;
+    }
+    let value = shared_reactive_closure(&tuple.elems[1])?;
+    Some(quote! { (#name, #value) })
 }
 
 // Keep list alphabetized for binary search
