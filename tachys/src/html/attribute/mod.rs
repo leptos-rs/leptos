@@ -15,7 +15,7 @@ pub use key::*;
 use maybe_next_attr_erasure_macros::{
     next_attr_combine, next_attr_output_type,
 };
-use std::{borrow::Cow, fmt::Debug, future::Future};
+use std::{fmt::Debug, future::Future};
 pub use value::*;
 
 /// Defines an attribute: anything that can modify an element.
@@ -76,24 +76,16 @@ pub trait Attribute: NextAttribute + Send {
     /// “Resolves” this into a type that is not waiting for any asynchronous data.
     fn resolve(self) -> impl Future<Output = Self::AsyncOutput> + Send;
 
-    /// Returns a set of attribute keys, associated with this attribute, if any.
+    /// Whether [`rebuild`](Attribute::rebuild) can update the given state in place.
     ///
-    /// This is only used to manage the removal of type-erased attributes, when needed.
-    fn keys(&self) -> Vec<NamedAttributeKey> {
-        // TODO: remove default implementation in 0.9, or fix this whole approach
-        // by making it easier to remove attributes
-        vec![]
+    /// This is `false` if the previous value set something on the element that rebuilding would
+    /// leave behind: for example, an attribute with a different name. In that case, the element is
+    /// created again rather than being updated.
+    ///
+    /// Any attribute that contains other attributes should check each of them.
+    fn can_rebuild(&self, _state: &Self::State) -> bool {
+        true
     }
-}
-
-/// An attribute key can be used to remove an attribute from an element.
-pub enum NamedAttributeKey {
-    /// An ordinary attribute.
-    Attribute(Cow<'static, str>),
-    /// A DOM property.
-    Property(Cow<'static, str>),
-    /// The `inner_html` pseudo-attribute.
-    InnerHtml,
 }
 
 /// Adds another attribute to this one, returning a new attribute.
@@ -152,10 +144,6 @@ impl Attribute for () {
     fn dry_resolve(&mut self) {}
 
     async fn resolve(self) -> Self::AsyncOutput {}
-
-    fn keys(&self) -> Vec<NamedAttributeKey> {
-        vec![]
-    }
 }
 
 impl NextAttribute for () {
@@ -272,10 +260,6 @@ where
     async fn resolve(self) -> Self::AsyncOutput {
         Attr(self.0, self.1.resolve().await)
     }
-
-    fn keys(&self) -> Vec<NamedAttributeKey> {
-        vec![NamedAttributeKey::Attribute(K::KEY.into())]
-    }
 }
 
 impl<K, V> NextAttribute for Attr<K, V>
@@ -381,12 +365,13 @@ macro_rules! impl_attr_for_tuples {
                 )
             }
 
-            fn keys(&self) -> Vec<NamedAttributeKey> {
-                #[allow(non_snake_case)]
-                let ($first, $($ty,)*) = &self;
-                let mut buf = $first.keys();
-                $(buf.extend($ty.keys());)*
-                buf
+            fn can_rebuild(&self, state: &Self::State) -> bool {
+                paste::paste! {
+                    let ([<$first:lower>], $([<$ty:lower>],)*) = self;
+                    let ([<view_ $first:lower>], $([<view_ $ty:lower>],)*) = state;
+                    [<$first:lower>].can_rebuild([<view_ $first:lower>])
+                        $(&& [<$ty:lower>].can_rebuild([<view_ $ty:lower>]))*
+                }
             }
         }
 
@@ -498,12 +483,13 @@ macro_rules! impl_attr_for_tuples_truncate_additional {
                 )
             }
 
-            fn keys(&self) -> Vec<NamedAttributeKey> {
-                #[allow(non_snake_case)]
-                let ($first, $($ty,)*) = &self;
-                let mut buf = $first.keys();
-                $(buf.extend($ty.keys());)*
-                buf
+            fn can_rebuild(&self, state: &Self::State) -> bool {
+                paste::paste! {
+                    let ([<$first:lower>], $([<$ty:lower>],)*) = self;
+                    let ([<view_ $first:lower>], $([<view_ $ty:lower>],)*) = state;
+                    [<$first:lower>].can_rebuild([<view_ $first:lower>])
+                        $(&& [<$ty:lower>].can_rebuild([<view_ $ty:lower>]))*
+                }
             }
         }
 
@@ -582,8 +568,8 @@ where
         (self.0.resolve().await,)
     }
 
-    fn keys(&self) -> Vec<NamedAttributeKey> {
-        self.0.keys()
+    fn can_rebuild(&self, state: &Self::State) -> bool {
+        self.0.can_rebuild(state)
     }
 }
 

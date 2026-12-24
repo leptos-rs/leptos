@@ -3,10 +3,7 @@ use super::{
     RenderHtml, add_attr::AddAnyAttr,
 };
 use crate::{
-    html::attribute::{
-        Attribute, NamedAttributeKey, NextAttribute,
-        any_attribute::AnyAttribute,
-    },
+    html::attribute::{Attribute, NextAttribute, any_attribute::AnyAttribute},
     hydration::Cursor,
     ssr::StreamBuilder,
 };
@@ -268,10 +265,15 @@ where
         }
     }
 
-    fn keys(&self) -> Vec<NamedAttributeKey> {
-        match self {
-            Either::Left(left) => left.keys(),
-            Either::Right(right) => right.keys(),
+    fn can_rebuild(&self, state: &Self::State) -> bool {
+        match (self, state) {
+            (Either::Left(left), Either::Left(state)) => {
+                left.can_rebuild(state)
+            }
+            (Either::Right(right), Either::Right(state)) => {
+                right.can_rebuild(state)
+            }
+            _ => false,
         }
     }
 }

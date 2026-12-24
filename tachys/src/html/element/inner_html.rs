@@ -1,7 +1,7 @@
 use super::{ElementWithChildren, HtmlElement};
 use crate::{
     html::attribute::{
-        Attribute, NamedAttributeKey, NextAttribute,
+        Attribute, NextAttribute,
         maybe_next_attr_erasure_macros::{
             next_attr_combine, next_attr_output_type,
         },
@@ -104,10 +104,6 @@ where
         InnerHtml {
             value: self.value.resolve().await,
         }
-    }
-
-    fn keys(&self) -> Vec<NamedAttributeKey> {
-        vec![NamedAttributeKey::InnerHtml]
     }
 }
 

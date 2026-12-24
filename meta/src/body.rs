@@ -57,7 +57,8 @@ struct BodyViewState<At>
 where
     At: Attribute,
 {
-    attributes: At::State,
+    // only `None` while the attributes are being replaced
+    attributes: Option<At::State>,
 }
 
 impl<At> Render for BodyView<At>
@@ -68,13 +69,22 @@ where
 
     fn build(self) -> Self::State {
         let el = document().body().expect("there to be a <body> element");
-        let attributes = self.attributes.build(&el);
+        let attributes = Some(self.attributes.build(&el));
 
         BodyViewState { attributes }
     }
 
     fn rebuild(self, state: &mut Self::State) {
-        self.attributes.rebuild(&mut state.attributes);
+        match &mut state.attributes {
+            Some(old) if self.attributes.can_rebuild(old) => {
+                self.attributes.rebuild(old)
+            }
+            // the <body> element can't be replaced, so this leaves the old attributes in place
+            old => {
+                *old = None;
+                *state = self.build();
+            }
+        }
     }
 }
 
@@ -142,7 +152,7 @@ where
         _position: &PositionState,
     ) -> Self::State {
         let el = document().body().expect("there to be a <body> element");
-        let attributes = self.attributes.hydrate::<FROM_SERVER>(&el);
+        let attributes = Some(self.attributes.hydrate::<FROM_SERVER>(&el));
 
         BodyViewState { attributes }
     }
