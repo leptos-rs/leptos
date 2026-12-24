@@ -36,7 +36,11 @@ where
     type Error = serde_json::Error;
 
     fn decode(bytes: Bytes) -> Result<T, Self::Error> {
-        serde_json::from_slice(&bytes)
+        // Resources read their JSON from a `&str`, so doing the same here
+        // avoids compiling a second copy of the deserializers.
+        let text = std::str::from_utf8(&bytes)
+            .map_err(<serde_json::Error as serde::de::Error>::custom)?;
+        serde_json::from_str(text)
     }
 }
 
@@ -52,3 +56,15 @@ pub type PatchJson = Patch<JsonEncoding>;
 /// **Note**: Browser support for `PUT` requests without JS/WASM may be poor.
 /// Consider using a `POST` request if functionality without JS/WASM is required.
 pub type PutJson = Put<JsonEncoding>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_utf8_is_an_error() {
+        let decoded: Result<String, _> =
+            JsonEncoding::decode(Bytes::from_static(b"\"\xff\""));
+        assert!(decoded.is_err());
+    }
+}
