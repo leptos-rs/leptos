@@ -1,4 +1,6 @@
 use std::borrow::Cow;
+#[cfg(erase_components)]
+use tachys::view::any_view::{AnyView, IntoAny};
 use tachys::{
     html::attribute::{Attribute, any_attribute::AnyAttribute},
     hydration::Cursor,
@@ -188,6 +190,17 @@ impl<T: RenderHtml> RenderHtml for View<T> {
             #[cfg(debug_assertions)]
             view_marker: self.view_marker,
         }
+    }
+
+    #[cfg(erase_components)]
+    fn __into_any_view(self) -> AnyView {
+        let inner = self.inner.into_any();
+        #[cfg(debug_assertions)]
+        let inner = AnyView::new(View {
+            inner,
+            view_marker: self.view_marker,
+        });
+        inner
     }
 }
 

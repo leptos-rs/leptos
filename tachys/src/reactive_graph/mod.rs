@@ -1,3 +1,5 @@
+#[cfg(erase_components)]
+use crate::view::any_view::{AnyView, IntoAny};
 use crate::{
     html::attribute::{Attribute, AttributeValue, any_attribute::AnyAttribute},
     hydration::Cursor,
@@ -276,6 +278,12 @@ where
 
     fn into_owned(self) -> Self::Owned {
         self
+    }
+
+    #[cfg(erase_components)]
+    fn __into_any_view(mut self) -> AnyView {
+        AnyView::new(Box::new(move || self.invoke().into_any())
+            as Box<dyn FnMut() -> AnyView + Send>)
     }
 }
 

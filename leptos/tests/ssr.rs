@@ -303,6 +303,36 @@ fn ssr_textarea_escapes_static_content() {
     assert_eq!(rendered.to_html(), expected);
 }
 
+#[cfg(feature = "ssr")]
+#[test]
+fn ssr_textarea_has_no_placeholder_for_empty_view() {
+    use leptos::{either::Either, prelude::*};
+
+    let note = None::<&str>;
+    let rendered = view! {
+        <textarea>
+            {move || match note {
+                Some(note) => Either::Left(note),
+                None => Either::Right(()),
+            }}
+        </textarea>
+    };
+    assert_eq!(rendered.to_html(), "<textarea></textarea>");
+}
+
+#[cfg(feature = "ssr")]
+#[test]
+fn resolved_views_render_the_same_html() {
+    use futures::FutureExt;
+    use leptos::{either::Either, prelude::*};
+
+    // the server resolves the children of `<Suspense>`, but the browser hydrates them unresolved
+    let view =
+        || Suspend::new(async { Either::<(), &str>::Left(()) }).into_any();
+    let resolved = view().resolve().now_or_never().unwrap();
+    assert_eq!(resolved.to_html(), view().to_html());
+}
+
 // NOTE: This test was added in 12e1d7c.
 //
 // It never ran in CI due to issues described in https://github.com/leptos-rs/leptos/pull/4840
