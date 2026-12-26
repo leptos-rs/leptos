@@ -417,8 +417,7 @@ where
     /// Convert into the equivalent value that is `'static`.
     fn into_owned(self) -> Self::Owned;
 
-    /// Erases the type of this view. Views that wrap other views erase those first, so that the
-    /// rendering code of the wrapper is only compiled for [`AnyView`](any_view::AnyView).
+    /// Erases the type of this view. Views that wrap other views erase those first.
     #[doc(hidden)]
     #[cfg(erase_components)]
     fn __into_any_view(self) -> any_view::AnyView
