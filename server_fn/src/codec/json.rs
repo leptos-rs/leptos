@@ -36,8 +36,7 @@ where
     type Error = serde_json::Error;
 
     fn decode(bytes: Bytes) -> Result<T, Self::Error> {
-        // Resources read their JSON from a `&str`, so doing the same here
-        // avoids compiling a second copy of the deserializers.
+        // from a `&str`, to share the deserializers with resources
         let text = std::str::from_utf8(&bytes)
             .map_err(<serde_json::Error as serde::de::Error>::custom)?;
         serde_json::from_str(text)
