@@ -1852,10 +1852,8 @@ fn attribute_value(
 }
 
 // With `--cfg erase_components`, wraps a zero-argument closure (`move || …`,
-// bare or alone in braces) in the non-generic `__as_shared_reactive_fn`, so the
-// reactive attribute and type-erasure impls are instantiated once per output
-// type instead of once per closure type. Event handlers take an argument and
-// are left alone.
+// bare or alone in braces) in `__as_shared_reactive_fn`. Event handlers take an
+// argument and are left alone.
 fn shared_reactive_closure(expr: &Expr) -> Option<TokenStream> {
     if !cfg!(feature = "__internal_erase_components") {
         return None;

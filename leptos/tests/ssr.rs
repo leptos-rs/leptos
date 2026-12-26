@@ -187,9 +187,8 @@ fn test_multiple_class_attributes_overwrite() {
 }
 
 // The attribute tests below expect the same HTML with and without
-// `--cfg erase_components`, where the macro wraps each closure in a shared
-// function. The signals change after the view is built, so the output also
-// shows that each closure is read when rendering.
+// `--cfg erase_components`. The signals change after the view is built, to check
+// that each closure is read when rendering.
 
 #[cfg(feature = "ssr")]
 #[test]
