@@ -152,6 +152,7 @@ where
                 dirty: false,
                 observer,
                 sources: SourceSet::new(),
+                owner: Some(owner.downgrade()),
             }));
             (owner, inner, rx)
         }
@@ -224,6 +225,9 @@ where
 
                 async move {
                     while rx.next().await.is_some() {
+                        let Some(_run) = owner.effect_ready(&subscriber) else {
+                            continue;
+                        };
                         if !owner.paused()
                             && subscriber.with_observer(|| {
                                 subscriber.update_if_necessary()
@@ -259,6 +263,7 @@ where
                 dirty: false,
                 observer,
                 sources: SourceSet::new(),
+                owner: None,
             }));
             (owner, inner, rx)
         }
@@ -288,12 +293,16 @@ where
                 })
                 .await;
             *value.write().or_poisoned() = Some(initial);
+            inner.write().or_poisoned().set_owner(&owner);
 
             any_spawner::Executor::spawn_local({
                 let value = Arc::clone(&value);
 
                 async move {
                     while rx.next().await.is_some() {
+                        let Some(_run) = owner.effect_ready(&subscriber) else {
+                            continue;
+                        };
                         if !owner.paused()
                             && subscriber.with_observer(|| {
                                 subscriber.update_if_necessary()
@@ -353,6 +362,7 @@ where
                 dirty: false,
                 observer,
                 sources: SourceSet::new(),
+                owner: Some(owner.downgrade()),
             }));
 
             let initial_value = owner
@@ -365,6 +375,9 @@ where
 
                 async move {
                     while rx.next().await.is_some() {
+                        let Some(_run) = owner.effect_ready(&subscriber) else {
+                            continue;
+                        };
                         if !owner.paused()
                             && subscriber.with_observer(|| {
                                 subscriber.update_if_necessary()
