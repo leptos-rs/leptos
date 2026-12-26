@@ -553,7 +553,6 @@ impl ServerFnCall {
         } else {
             let base = format!("{}/{fn_name_as_str}", prefix.value());
             if enable_hash {
-                // evaluating `concatcp!` for each server function is much slower to compile
                 let len = base.len() + 20;
                 quote! {
                     {
@@ -654,7 +653,7 @@ impl ServerFnCall {
         // generate the url of the server function
         let path = self.server_fn_url();
 
-        // without middleware, the trait's default implementation is the same, and cheaper to compile
+        // the trait's default implementation returns no middleware
         let middlewares = if cfg!(feature = "ssr") && !middlewares.is_empty() {
             quote! {
                 fn middlewares() -> Vec<std::sync::Arc<dyn #server_fn_path::middleware::Layer<<Self::Server as #server_fn_path::server::Server<Self::Error>>::Request, <Self::Server as #server_fn_path::server::Server<Self::Error>>::Response>>> {
