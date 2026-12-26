@@ -169,8 +169,6 @@ impl Effect<LocalStorage> {
     where
         T: 'static,
     {
-        // not `bool::then`: the compiler would generate the code of its closure
-        // without the feature, too
         let inner = if cfg!(feature = "effects") {
             let (mut rx, owner, inner) = effect_base();
             let value = Arc::new(RwLock::new(None::<T>));

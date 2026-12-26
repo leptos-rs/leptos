@@ -1,7 +1,7 @@
 use super::{Attribute, NextAttribute};
 use crate::{
     erased::{Erased, ErasedLocal},
-    renderer::{NATIVE_SERVER, dom::Element},
+    renderer::{SERVER_WITHOUT_DOM, dom::Element},
 };
 use std::{any::TypeId, fmt::Debug};
 #[cfg(feature = "ssr")]
@@ -86,10 +86,10 @@ where
             value: Erased,
             el: crate::renderer::types::Element,
         ) -> AnyAttributeState {
-            if NATIVE_SERVER {
+            if SERVER_WITHOUT_DOM {
                 panic!(
-                    "You are trying to build AnyAttribute in a native build \
-                     with the `ssr` feature enabled."
+                    "You are trying to build AnyAttribute outside of a \
+                     browser with the `ssr` feature enabled."
                 );
             }
             AnyAttributeState {
@@ -131,10 +131,10 @@ where
             value: Erased,
             state: &mut AnyAttributeState,
         ) {
-            if NATIVE_SERVER {
+            if SERVER_WITHOUT_DOM {
                 panic!(
-                    "You are trying to rebuild AnyAttribute in a native build \
-                     with the `ssr` feature enabled."
+                    "You are trying to rebuild AnyAttribute outside of a \
+                     browser with the `ssr` feature enabled."
                 );
             }
             let value = value.into_inner::<T>();

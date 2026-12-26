@@ -12,7 +12,7 @@ use crate::{
         any_attribute::{AnyAttribute, IntoAnyAttribute},
     },
     hydration::Cursor,
-    renderer::{NATIVE_SERVER, Rndr},
+    renderer::{Rndr, SERVER_WITHOUT_DOM},
     ssr::StreamBuilder,
     view::RenderFlags,
 };
@@ -278,10 +278,10 @@ where
         }
 
         fn build<T: RenderHtml + 'static>(value: Erased) -> AnyViewState {
-            if NATIVE_SERVER {
+            if SERVER_WITHOUT_DOM {
                 panic!(
-                    "You are trying to build AnyView in a native build with \
-                     the `ssr` feature enabled."
+                    "You are trying to build AnyView outside of a browser \
+                     with the `ssr` feature enabled."
                 );
             }
             let state = ErasedLocal::new(value.into_inner::<T>().build());
@@ -352,10 +352,10 @@ where
             value: Erased,
             state: &mut AnyViewState,
         ) {
-            if NATIVE_SERVER {
+            if SERVER_WITHOUT_DOM {
                 panic!(
-                    "You are trying to rebuild AnyView in a native build with \
-                     the `ssr` feature enabled."
+                    "You are trying to rebuild AnyView outside of a browser \
+                     with the `ssr` feature enabled."
                 );
             }
             let state = state.state.get_mut::<<T as Render>::State>();
