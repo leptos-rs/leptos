@@ -65,7 +65,13 @@ impl AsyncTransition {
         value
     }
 
-    pub(crate) fn register(rx: oneshot::Receiver<()>) {
+    #[doc(hidden)]
+    pub fn is_running() -> bool {
+        TRANSITION.with_borrow(Option::is_some)
+    }
+
+    #[doc(hidden)]
+    pub fn register(rx: oneshot::Receiver<()>) {
         TRANSITION.with_borrow(|current| {
             if let Some(inner) = current.as_ref() {
                 // if it's an Err, that just means the Receiver was dropped

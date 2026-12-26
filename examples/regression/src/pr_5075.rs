@@ -7,7 +7,7 @@ use leptos_router::components::Router;
 use leptos_router::components::Routes;
 use leptos_router::hooks::use_navigate;
 use leptos_router::path;
-use leptos_router::MatchNestedRoutes;
+use leptos_router::{Lazy, LazyRoute, MatchNestedRoutes};
 use std::cell::RefCell;
 
 // https://github.com/leptos-rs/leptos/pull/5075
@@ -59,6 +59,7 @@ fn Router5075() -> impl IntoView {
         <button id="mount" on:click=move |_| set_mounted.set(true)>"mount"</button>
         <button id="release-page" on:click=|_| release("page")>"release-page"</button>
         <button id="release-other" on:click=|_| release("other")>"release-other"</button>
+        <button id="release-chunk" on:click=|_| release("chunk")>"release-chunk"</button>
         <p>"is_routing: " <span id="is_routing">{move || is_routing.get().to_string()}</span></p>
         <Show when=move || mounted.get()>
             <Router base="/5075/fallback" set_is_routing>
@@ -67,6 +68,11 @@ fn Router5075() -> impl IntoView {
                     <Route path=path!("page") view=|| view! { <Gated5075 name="page"/> }/>
                     <ParentRoute path=path!("layout") view=Layout5075>
                         <Route path=path!("other") view=|| view! { <Gated5075 name="other"/> }/>
+                    </ParentRoute>
+                    <ParentRoute path=path!("lazy") view={Lazy::<LazyLayout5075>::new()}>
+                        <Route path=path!("page") view=|| view! { <Gated5075 name="page"/> }/>
+                        <Route path=path!("other") view=|| view! { <Gated5075 name="other"/> }/>
+                        <Route path=path!("id/:id") view=|| view! { <Gated5075 name="page"/> }/>
                     </ParentRoute>
                 </Routes>
             </Router>
@@ -79,7 +85,15 @@ fn Router5075() -> impl IntoView {
 #[component]
 fn Navigate5075() -> impl IntoView {
     let navigate = use_navigate();
-    ["page", "layout/other"].map(|path| {
+    [
+        "page",
+        "layout/other",
+        "lazy/page",
+        "lazy/other",
+        "lazy/id/1",
+        "lazy/id/2",
+    ]
+    .map(|path| {
         let navigate = navigate.clone();
         let id = format!("to-{}", path.replace('/', "-"));
         view! {
@@ -135,5 +149,23 @@ fn release(name: &str) {
     });
     for tx in released {
         _ = tx.send(());
+    }
+}
+
+// a lazy layout, whose code loads when the gate "chunk" is released
+#[derive(Clone)]
+struct LazyLayout5075;
+
+impl LazyRoute for LazyLayout5075 {
+    fn data() -> Self {
+        Self
+    }
+
+    async fn view(_this: Self) -> AnyView {
+        view! { <Layout5075/> }.into_any()
+    }
+
+    async fn preload() {
+        gate("chunk").await
     }
 }
