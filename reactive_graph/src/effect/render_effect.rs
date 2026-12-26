@@ -152,7 +152,7 @@ where
                 dirty: false,
                 observer,
                 sources: SourceSet::new(),
-                owner: owner.downgrade(),
+                owner: Some(owner.downgrade()),
             }));
             (owner, inner, rx)
         }
@@ -263,7 +263,7 @@ where
                 dirty: false,
                 observer,
                 sources: SourceSet::new(),
-                owner: owner.downgrade(),
+                owner: None,
             }));
             (owner, inner, rx)
         }
@@ -293,6 +293,7 @@ where
                 })
                 .await;
             *value.write().or_poisoned() = Some(initial);
+            inner.write().or_poisoned().set_owner(&owner);
 
             any_spawner::Executor::spawn_local({
                 let value = Arc::clone(&value);
@@ -361,7 +362,7 @@ where
                 dirty: false,
                 observer,
                 sources: SourceSet::new(),
-                owner: owner.downgrade(),
+                owner: Some(owner.downgrade()),
             }));
 
             let initial_value = owner
