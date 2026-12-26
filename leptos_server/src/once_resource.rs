@@ -345,7 +345,7 @@ where
             }
             self.suspenses.write().or_poisoned().push(suspense_context);
         }
-        Plain::try_new(Arc::clone(&self.value)).map(ReadGuard::new)
+        Plain::new_blocking(Arc::clone(&self.value)).map(ReadGuard::new)
     }
 }
 
@@ -971,5 +971,35 @@ where
         fut: impl Future<Output = T> + Send + 'static,
     ) -> Self {
         OnceResource::new_with_options(fut, true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use any_spawner::Executor;
+    use std::{sync::mpsc, thread, time::Duration};
+
+    #[tokio::test]
+    async fn read_waits_for_value_being_written() {
+        _ = Executor::init_tokio();
+        let owner = Owner::new();
+        owner.set();
+
+        let resource = ArcOnceResource::<u32>::new(pending());
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let writer = thread::spawn({
+            let value = Arc::clone(&resource.value);
+            move || {
+                let mut value = value.write().or_poisoned();
+                locked_tx.send(()).unwrap();
+                thread::sleep(Duration::from_millis(50));
+                *value = Some(42);
+            }
+        });
+
+        locked_rx.recv().unwrap();
+        assert_eq!(resource.try_get_untracked(), Some(Some(42)));
+        writer.join().unwrap();
     }
 }
