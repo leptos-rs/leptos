@@ -471,10 +471,13 @@ where
     <Ser as Encoder<T>>::Encoded: IntoEncodedString,
     <Ser as Decoder<T>>::Encoded: FromEncodedStr,
 {
-    // the server only writes this data, so don't compile a decoder for every type there
+    // the server only writes this data
     #[cfg(all(
         feature = "hydration",
-        any(not(feature = "ssr"), target_family = "wasm")
+        any(
+            not(feature = "ssr"),
+            all(target_family = "wasm", not(target_os = "wasi"))
+        )
     ))]
     {
         use std::borrow::Borrow;

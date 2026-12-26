@@ -481,8 +481,7 @@ macro_rules! spawn_derived {
     }};
 }
 
-// These are not generic, so that the code above is only compiled twice, and not again for every
-// value type and `Future`.
+// Not generic, so that the code above is not compiled for every value type and `Future`.
 fn start_load(
     load: Load,
     value: Weak<dyn Send + Sync>,
