@@ -1,7 +1,7 @@
 use super::{Attribute, NextAttribute};
 use crate::{
     erased::{Erased, ErasedLocal},
-    renderer::dom::Element,
+    renderer::{SERVER_WITHOUT_DOM, dom::Element},
 };
 use std::{any::TypeId, fmt::Debug};
 #[cfg(feature = "ssr")]
@@ -86,6 +86,12 @@ where
             value: Erased,
             el: crate::renderer::types::Element,
         ) -> AnyAttributeState {
+            if SERVER_WITHOUT_DOM {
+                panic!(
+                    "You are trying to build AnyAttribute outside of a \
+                     browser with the `ssr` feature enabled."
+                );
+            }
             AnyAttributeState {
                 type_id: TypeId::of::<T>(),
                 state: ErasedLocal::new(value.into_inner::<T>().build(&el)),
@@ -125,6 +131,12 @@ where
             value: Erased,
             state: &mut AnyAttributeState,
         ) {
+            if SERVER_WITHOUT_DOM {
+                panic!(
+                    "You are trying to rebuild AnyAttribute outside of a \
+                     browser with the `ssr` feature enabled."
+                );
+            }
             let value = value.into_inner::<T>();
             let state = state.state.get_mut::<T::State>();
             value.rebuild(state);
