@@ -1,0 +1,32 @@
+name: Security Audit
+
+on:
+  schedule:
+    # Run daily to pick up newly published RustSec advisories.
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+
+# The audit only reads the repository; it never needs write access.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  audit:
+    name: Cargo audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      # Audits the workspace lockfile once; `examples/`, `projects/` and
+      # `benchmarks/` are excluded from the root workspace and aren't covered.
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@cargo-audit
+      - name: Run cargo audit
+        run: cargo audit
