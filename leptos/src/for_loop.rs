@@ -21,8 +21,7 @@ use tachys::{
 #[cfg(erase_components)]
 type ErasedItem = Box<dyn Any + Send>;
 
-/// Builds a keyed list whose type does not depend on the types of its items, keys or closures, so
-/// that every list shares the same rendering and diffing code.
+/// Builds a keyed list whose type does not depend on the types of its items, keys or closures.
 #[cfg(erase_components)]
 fn erased_keyed<T, K, VFS>(
     items: impl IntoIterator<Item = T>,

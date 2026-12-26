@@ -108,7 +108,7 @@ impl<T: serde::Serialize> SerializableKey for T {
     }
 }
 
-/// A type-erased key, which lets lists with different key types share one implementation.
+/// A type-erased key.
 #[cfg(erase_components)]
 pub struct ErasedKey {
     list: TypeId,
