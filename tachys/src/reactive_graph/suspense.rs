@@ -28,7 +28,7 @@ use reactive_graph::{
 use std::{
     cell::RefCell,
     fmt::Debug,
-    future::{Future, IntoFuture},
+    future::{Future, IntoFuture, ready},
     mem,
     pin::Pin,
     rc::Rc,
@@ -40,6 +40,8 @@ use throw_error::ErrorHook;
 pub struct Suspend<T> {
     pub(crate) subscriber: SuspendSubscriber,
     pub(crate) inner: Pin<Box<dyn Future<Output = T> + Send>>,
+    // whether this replaces the current view at once, see `Suspend::resolved`
+    is_resolved: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -71,12 +73,15 @@ impl SuspendSubscriber {
     /// triggering the render effect to run a second time.
     pub fn forward(&self) {
         if let Some(to) = &self.inner.outer_subscriber {
-            let sources =
-                mem::take(&mut *self.inner.sources.lock().or_poisoned());
-            for source in sources {
-                source.add_subscriber(to.clone());
-                to.add_source(source);
-            }
+            self.forward_to(to);
+        }
+    }
+
+    fn forward_to(&self, to: &AnySubscriber) {
+        let sources = self.inner.sources.lock().or_poisoned().clone();
+        for source in sources {
+            source.add_subscriber(to.clone());
+            to.add_source(source);
         }
     }
 }
@@ -125,7 +130,53 @@ impl<T> Suspend<T> {
         let any_subscriber = subscriber.to_any_subscriber();
         let inner = any_subscriber
             .with_observer(|| Box::pin(ScopedFuture::new(fut.into_future())));
-        Self { subscriber, inner }
+        Self {
+            subscriber,
+            inner,
+            is_resolved: false,
+        }
+    }
+
+    /// Waits for the view ahead of rendering it. This also subscribes the observer in which the
+    /// `Suspend` was created to what its future has read.
+    #[doc(hidden)]
+    pub async fn resolve_ahead(self) -> ResolvedSuspend<T> {
+        let view = self.inner.await;
+        self.subscriber.forward();
+        ResolvedSuspend {
+            view,
+            reads: self.subscriber,
+        }
+    }
+
+    /// Creates a view that has already been resolved. It replaces the current view at once, while
+    /// a `Future` that happens to be ready only does so after a tick.
+    #[doc(hidden)]
+    pub fn resolved(view: T) -> Self
+    where
+        T: Send + 'static,
+    {
+        Self {
+            is_resolved: true,
+            ..Self::new(ready(view))
+        }
+    }
+}
+
+/// A view that has been resolved with [`Suspend::resolve_ahead`].
+#[doc(hidden)]
+pub struct ResolvedSuspend<T> {
+    view: T,
+    reads: SuspendSubscriber,
+}
+
+impl<T> ResolvedSuspend<T> {
+    /// The view, to render it. This subscribes the current observer to what resolving it read.
+    pub fn into_inner(self) -> T {
+        if let Some(observer) = Observer::get() {
+            self.reads.forward_to(&observer);
+        }
+        self.view
     }
 }
 
@@ -142,6 +193,21 @@ where
 {
     inner: Rc<RefCell<OptionState<T>>>,
     previous_run: Rc<RefCell<Option<PreviousRun>>>,
+}
+
+impl<T> SuspendState<T>
+where
+    T: Render,
+{
+    fn replace(&self, view: T) {
+        // a nested `Suspend` that is rebuilt here can keep the previous view's
+        // values alive until it resolves in turn
+        let rebuild = || Some(view).rebuild(&mut *self.inner.borrow_mut());
+        match self.previous_run.take() {
+            Some(previous_run) => previous_run.replace_with(rebuild),
+            None => rebuild(),
+        }
+    }
 }
 
 impl<T> Mountable for SuspendState<T>
@@ -176,7 +242,9 @@ where
     type State = SuspendState<T>;
 
     fn build(self) -> Self::State {
-        let Self { subscriber, inner } = self;
+        let Self {
+            subscriber, inner, ..
+        } = self;
 
         // create a Future that will be aborted on on_cleanup
         // this prevents trying to access signals or other resources inside the Suspend, after the
@@ -228,7 +296,20 @@ where
     }
 
     fn rebuild(self, state: &mut Self::State) {
-        let Self { subscriber, inner } = self;
+        let Self {
+            subscriber,
+            mut inner,
+            is_resolved,
+        } = self;
+
+        let error_hook = use_context::<Arc<dyn ErrorHook>>();
+
+        if is_resolved && let Some(view) = inner.as_mut().now_or_never() {
+            let _guard = error_hook.map(throw_error::set_error_hook);
+            state.replace(view);
+            subscriber.forward();
+            return;
+        }
 
         // create a Future that will be aborted on on_cleanup
         // this prevents trying to access signals or other resources inside the Suspend, after the
@@ -240,7 +321,6 @@ where
 
         // get a unique ID if there's a SuspenseContext
         let id = use_context::<SuspenseContext>().map(|sc| sc.task_id());
-        let error_hook = use_context::<Arc<dyn ErrorHook>>();
 
         // the current view stays mounted until the future resolves: keep what was created
         // alongside it alive until then. if an earlier rebuild is still pending, the current
@@ -251,8 +331,10 @@ where
 
         // spawn the future, and rebuild the state when it resolves
         reactive_graph::spawn_local_scoped({
-            let previous_run = Rc::clone(&state.previous_run);
-            let state = Rc::clone(&state.inner);
+            let state = SuspendState {
+                inner: Rc::clone(&state.inner),
+                previous_run: Rc::clone(&state.previous_run),
+            };
             async move {
                 let _guard = error_hook
                     .as_ref()
@@ -269,16 +351,7 @@ where
                 if let Ok(value) = value
                     && !cleaned_up.is_aborted()
                 {
-                    // a nested `Suspend` that is rebuilt here can keep the previous view's
-                    // values alive until it resolves in turn
-                    let rebuild =
-                        || Some(value).rebuild(&mut *state.borrow_mut());
-                    match previous_run.take() {
-                        Some(previous_run) => {
-                            previous_run.replace_with(rebuild)
-                        }
-                        None => rebuild(),
-                    }
+                    state.replace(value);
                 }
 
                 subscriber.forward();
@@ -415,7 +488,9 @@ where
         cursor: &Cursor,
         position: &PositionState,
     ) -> Self::State {
-        let Self { subscriber, inner } = self;
+        let Self {
+            subscriber, inner, ..
+        } = self;
 
         // create a Future that will be aborted on on_cleanup
         // this prevents trying to access signals or other resources inside the Suspend, after the
@@ -473,7 +548,9 @@ where
         cursor: &Cursor,
         position: &PositionState,
     ) -> Self::State {
-        let Self { subscriber, inner } = self;
+        let Self {
+            subscriber, inner, ..
+        } = self;
 
         // create a Future that will be aborted on on_cleanup
         // this prevents trying to access signals or other resources inside the Suspend, after the

@@ -159,6 +159,7 @@ fn HomePage() -> impl IntoView {
                 <li><a href="/5072/1/posts">"5072"</a></li>
                 <li><a href="/5075/suspend">"5075-suspend"</a></li>
                 <li><a href="/5075/router">"5075-router"</a></li>
+                <li><a href="/5075/links">"5075-links"</a></li>
                 <li><a href="/5081">"5081"</a></li>
                 <li><a href="/4268/views">"4268-views"</a></li>
                 <li><a href="/4268/either">"4268-either"</a></li>
