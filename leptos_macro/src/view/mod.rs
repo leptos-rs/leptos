@@ -13,6 +13,7 @@ use convert_case::{
     Case::{Snake, UpperCamel},
     Casing,
 };
+use indexmap::IndexMap;
 use leptos_hot_reload::parsing::{is_component_node, value_to_string};
 use proc_macro2::{Ident, Span, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote, quote_spanned};
@@ -22,7 +23,7 @@ use rstml::node::{
 };
 use std::{
     cmp::Ordering,
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashSet, VecDeque},
 };
 use syn::{
     Expr::{self, Tuple},
@@ -592,7 +593,7 @@ fn inert_svg_element_to_tokens(
 fn element_children_to_tokens(
     nodes: &mut [Node<impl CustomNode>],
     parent_type: TagType,
-    parent_slots: Option<&mut HashMap<String, Vec<TokenStream>>>,
+    parent_slots: Option<&mut IndexMap<String, Vec<TokenStream>>>,
     global_class: Option<&TokenTree>,
     view_marker: Option<&str>,
     disable_inert_html: bool,
@@ -653,7 +654,7 @@ fn element_children_to_tokens(
 fn fragment_to_tokens(
     nodes: &mut [Node<impl CustomNode>],
     parent_type: TagType,
-    parent_slots: Option<&mut HashMap<String, Vec<TokenStream>>>,
+    parent_slots: Option<&mut IndexMap<String, Vec<TokenStream>>>,
     global_class: Option<&TokenTree>,
     view_marker: Option<&str>,
     disable_inert_html: bool,
@@ -703,7 +704,7 @@ fn fragment_to_tokens(
 fn children_to_tokens(
     nodes: &mut [Node<impl CustomNode>],
     parent_type: TagType,
-    parent_slots: Option<&mut HashMap<String, Vec<TokenStream>>>,
+    parent_slots: Option<&mut IndexMap<String, Vec<TokenStream>>>,
     global_class: Option<&TokenTree>,
     view_marker: Option<&str>,
     top_level: bool,
@@ -725,7 +726,7 @@ fn children_to_tokens(
             None => Ok(vec![]),
         }
     } else {
-        let mut slots = HashMap::new();
+        let mut slots = IndexMap::new();
         let nodes = nodes
             .iter_mut()
             .filter_map(|node| {
@@ -743,7 +744,7 @@ fn children_to_tokens(
             })
             .collect::<syn::Result<Vec<_>>>()?;
         if let Some(parent_slots) = parent_slots {
-            for (slot, mut values) in slots.drain() {
+            for (slot, mut values) in slots {
                 parent_slots
                     .entry(slot)
                     .and_modify(|entry| entry.append(&mut values))
@@ -758,7 +759,7 @@ fn children_to_tokens(
 fn node_to_tokens(
     node: &mut Node<impl CustomNode>,
     parent_type: TagType,
-    parent_slots: Option<&mut HashMap<String, Vec<TokenStream>>>,
+    parent_slots: Option<&mut IndexMap<String, Vec<TokenStream>>>,
     global_class: Option<&TokenTree>,
     view_marker: Option<&str>,
     top_level: bool,
@@ -872,7 +873,7 @@ fn text_to_tokens(text: &LitStr) -> TokenStream {
 pub(crate) fn element_to_tokens(
     node: &mut NodeElement<impl CustomNode>,
     mut parent_type: TagType,
-    parent_slots: Option<&mut HashMap<String, Vec<TokenStream>>>,
+    parent_slots: Option<&mut IndexMap<String, Vec<TokenStream>>>,
     global_class: Option<&TokenTree>,
     view_marker: Option<&str>,
     disable_inert_html: bool,
@@ -2208,6 +2209,48 @@ mod inert_element_tests {
         assert!(!is_inert(quote! { <input bind:value="x" /> }));
         assert!(!is_inert(quote! { <div style:color="red" /> }));
         assert!(!is_inert(quote! { <div prop:foo="bar" /> }));
+    }
+}
+
+#[cfg(test)]
+mod slot_order_tests {
+    use super::render_view;
+    use quote::quote;
+
+    const SLOTS: [&str; 6] =
+        ["header", "sidebar", "content", "banner", "aside", "footer"];
+
+    fn slot_order(tokens: proc_macro2::TokenStream) -> Vec<&'static str> {
+        let config = rstml::ParserConfig::default();
+        let parser = rstml::Parser::new(config);
+        let (mut nodes, _) = parser.parse_recoverable(tokens).split_vec();
+        let output = render_view(&mut nodes, None, None, false)
+            .unwrap()
+            .unwrap()
+            .to_string();
+        let mut order = SLOTS.to_vec();
+        order.sort_by_key(|slot| output.find(&format!(". {slot} (")).unwrap());
+        order
+    }
+
+    #[test]
+    fn slots_are_passed_in_source_order() {
+        let slots = quote! {
+            <Header slot />
+            <Sidebar slot />
+            <>
+                <Content slot />
+                <Banner slot />
+            </>
+            <Header slot />
+            <Aside slot />
+            <Footer slot />
+        };
+        assert_eq!(slot_order(quote! { <Page>#slots</Page> }), SLOTS);
+        assert_eq!(
+            slot_order(quote! { <App><Page slot>#slots</Page></App> }),
+            SLOTS
+        );
     }
 }
 

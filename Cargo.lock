@@ -2145,6 +2145,7 @@ dependencies = [
  "attribute-derive",
  "convert_case 0.12.0",
  "html-escape",
+ "indexmap",
  "insta",
  "itertools",
  "leptos",

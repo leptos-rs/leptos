@@ -6,16 +6,16 @@ use crate::{
     diagnostics::Errors,
     view::{TagType, fragment_to_tokens, utils::filter_prefixed_attrs},
 };
+use indexmap::IndexMap;
 use proc_macro2::{Ident, TokenStream, TokenTree};
 use quote::{quote, quote_spanned};
 use rstml::node::{CustomNode, KeyedAttribute, NodeAttribute, NodeElement};
-use std::collections::HashMap;
 use syn::spanned::Spanned;
 
 pub(crate) fn slot_to_tokens(
     node: &mut NodeElement<impl CustomNode>,
     slot: &KeyedAttribute,
-    parent_slots: Option<&mut HashMap<String, Vec<TokenStream>>>,
+    parent_slots: Option<&mut IndexMap<String, Vec<TokenStream>>>,
     global_class: Option<&TokenTree>,
     disable_inert_html: bool,
     errors: &mut Errors,
@@ -99,7 +99,7 @@ pub(crate) fn slot_to_tokens(
         quote! { .dyn_attrs(vec![#(#dyn_attrs),*]) }
     };
 
-    let mut slots = HashMap::new();
+    let mut slots = IndexMap::new();
     let children = if node.children.is_empty() {
         quote! {}
     } else if let Some(children) = maybe_optimised_component_children(
@@ -166,7 +166,7 @@ pub(crate) fn slot_to_tokens(
         }
     };
 
-    let slots = slots.drain().map(|(slot, mut values)| {
+    let slots = slots.into_iter().map(|(slot, mut values)| {
         let span = values
             .last()
             .expect("List of slots must not be empty")
