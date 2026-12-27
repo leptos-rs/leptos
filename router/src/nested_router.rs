@@ -9,7 +9,7 @@ use crate::{
     view_transition::start_view_transition,
 };
 use any_spawner::Executor;
-use either_of::{Either, EitherOf3};
+use either_of::Either;
 use futures::{
     FutureExt,
     channel::oneshot,
@@ -29,8 +29,7 @@ use reactive_graph::{
 };
 use send_wrapper::SendWrapper;
 use std::{
-    borrow::Cow,
-    cell::{Cell, RefCell},
+    cell::Cell,
     fmt::Debug,
     future::Future,
     iter, mem,
@@ -49,7 +48,6 @@ use tachys::{
         Mountable, Position, PositionState, Render, RenderFlags, RenderHtml,
         add_attr::AddAnyAttr,
         any_view::{AnyView, IntoAny},
-        either::EitherOf3State,
     },
 };
 
@@ -65,16 +63,11 @@ pub(crate) struct NestedRoutesView<Loc, Defs, FalFn> {
 }
 
 /// Retained view state for the nested router.
-pub(crate) struct NestedRouteViewState<Fal>
-where
-    Fal: Render,
-{
+pub(crate) struct NestedRouteViewState {
     path: String,
     current_url: ArcRwSignal<Url>,
     outlets: Vec<RouteContext>,
-    // TODO loading fallback
-    #[allow(clippy::type_complexity)]
-    view: Rc<RefCell<EitherOf3State<(), OwnedView<Fal>, AnyView>>>,
+    view: <AnyView as Render>::State,
     // held to keep the Owner alive until the router is dropped
     #[allow(unused)]
     outer_owner: Owner,
@@ -82,96 +75,87 @@ where
     navigation: Rc<Cell<u64>>,
 }
 
+impl<Loc, Defs, FalFn, Fal> NestedRoutesView<Loc, Defs, FalFn>
+where
+    Defs: MatchNestedRoutes,
+    FalFn: FnOnce() -> Fal + Clone + Send + 'static,
+    Fal: IntoAny,
+{
+    /// Matches `path`, with the fallback as the view if no route matches.
+    fn match_route(
+        &self,
+        path: &str,
+    ) -> RouteMatch<
+        impl ChooseView + use<Loc, Defs, FalFn, Fal>,
+        <Defs::Match as MatchInterface>::Child,
+    > {
+        let Some(route) = self.routes.match_route(path) else {
+            let fallback = self.fallback.clone();
+            return RouteMatch {
+                id: None,
+                params: Default::default(),
+                own_params: Default::default(),
+                matched: Default::default(),
+                view: Either::Right(move || (fallback.clone())()),
+                child: None,
+            };
+        };
+        let route = into_parts(route);
+        RouteMatch {
+            id: route.id,
+            params: route.params,
+            own_params: route.own_params,
+            matched: route.matched,
+            view: Either::Left(route.view),
+            child: route.child,
+        }
+    }
+
+    /// Builds the outlets for the current URL. Their views can be rendered
+    /// once the preloaders have finished.
+    fn build_outlets(&self) -> (Vec<RouteContext>, Vec<Preloader>) {
+        let mut preloaders = Vec::new();
+        let mut outlets = Vec::new();
+        let url = self.current_url.read_untracked();
+        self.match_route(url.path()).build_nested_route(
+            &url,
+            self.base.clone(),
+            &mut preloaders,
+            &mut outlets,
+            &self.outer_owner,
+        );
+        (outlets, preloaders)
+    }
+}
+
 impl<Loc, Defs, FalFn, Fal> Render for NestedRoutesView<Loc, Defs, FalFn>
 where
     Loc: LocationProvider,
     Defs: MatchNestedRoutes,
-    FalFn: FnOnce() -> Fal,
-    Fal: Render + 'static,
+    FalFn: FnOnce() -> Fal + Clone + Send + 'static,
+    Fal: IntoAny,
 {
-    // TODO support fallback while loading
-    type State = NestedRouteViewState<Fal>;
+    type State = NestedRouteViewState;
 
     fn build(self) -> Self::State {
-        let NestedRoutesView {
-            routes,
-            outer_owner,
-            current_url,
-            fallback,
-            base,
-            ..
-        } = self;
+        let path = self.current_url.read_untracked().path().to_string();
+        let (outlets, preloaders) = self.build_outlets();
 
-        let mut loaders = Vec::new();
-        let mut outlets = Vec::new();
-        let url = current_url.read_untracked();
-        let path = url.path().to_string();
-
-        // match the route
-        let new_match = routes.match_route(url.path());
-
-        // start with an empty view because we'll be loading routes async
-        let view = outer_owner.with(|| EitherOf3::A(()).build());
-        let view = Rc::new(RefCell::new(view));
-        let matched_view = match new_match {
-            None => {
-                // the fallback may navigate, which writes the URL signal
-                drop(url);
-                EitherOf3::B(
-                    outer_owner.child().with(|| OwnedView::new(fallback())),
-                )
-            }
-            Some(route) => {
-                route.build_nested_route(
-                    &url,
-                    base,
-                    &mut loaders,
-                    &mut outlets,
-                    &outer_owner,
-                );
-                drop(url);
-
-                EitherOf3::C(top_level_outlet(&outlets, &outer_owner))
-            }
-        };
-
-        let navigation = Rc::new(Cell::new(0));
-        Executor::spawn_local({
-            let view = Rc::clone(&view);
-            let loaders = mem::take(&mut loaders);
-            let navigation = Rc::clone(&navigation);
-            // set once an outlet renders the view that its preload installed
-            let rendered = outlets
-                .iter()
-                .map(|outlet| Arc::clone(&outlet.owner))
-                .collect::<Vec<_>>();
-            outer_owner.with(|| {
-                ScopedFuture::new(async move {
-                    // notify the outlets whose views have loaded, except those
-                    // that a navigation has since replaced, removed or rendered
-                    let loaded =
-                        join_all(loaders).await.into_iter().zip(rendered);
-                    notify_loaded(loaded.filter_map(|(loaded, rendered)| {
-                        loaded
-                            .ok()
-                            .filter(|_| rendered.lock().or_poisoned().is_none())
-                    }));
-                    // a navigation that started in the meantime has rendered
-                    // the outlets it shows (or the fallback) itself
-                    if navigation.get() == 0 {
-                        matched_view.rebuild(&mut *view.borrow_mut());
-                    }
-                })
-            })
+        // renders nothing until the views have been preloaded
+        let view = self
+            .outer_owner
+            .with(|| top_level_outlet(&outlets, &self.outer_owner).build());
+        Executor::spawn_local(async move {
+            notify_loaded(join_all(preloaders).await.into_iter().flatten());
         });
 
         NestedRouteViewState {
             path,
-            current_url,
+            current_url: self.current_url,
             outlets,
             view,
-            outer_owner,
-            navigation,
+            outer_owner: self.outer_owner,
+            navigation: Default::default(),
         }
     }
 
@@ -191,111 +175,72 @@ where
         state.path.clear();
         state.path.push_str(url_snapshot.path());
 
-        let new_match = self.routes.match_route(url_snapshot.path());
+        let new_match = self.match_route(url_snapshot.path());
 
         *state.current_url.write_untracked() = url_snapshot;
         let navigation_id = state.navigation.get() + 1;
         state.navigation.set(navigation_id);
 
-        match new_match {
-            None => {
-                EitherOf3::<(), OwnedView<Fal>, AnyView>::B(
-                    self.outer_owner
-                        .child()
-                        .with(|| OwnedView::new((self.fallback)())),
-                )
-                .rebuild(&mut state.view.borrow_mut());
-                for outlet in &state.outlets {
-                    outlet.abort_preload();
-                }
-                state.outlets.clear();
-                // the fallback is shown at once; an earlier navigation that is
-                // still loading will not clear it
-                if let Some(set_is_routing) = self.set_is_routing {
-                    set_is_routing.set(false);
-                }
-                if let Some(loc) = self.location {
-                    loc.ready_to_complete();
-                }
-            }
-            Some(route) => {
-                if let Some(set_is_routing) = self.set_is_routing {
-                    set_is_routing.set(true);
-                }
-
-                let mut preloaders = Vec::new();
-                let mut full_loaders = Vec::new();
-                let different_level = route.rebuild_nested_route(
-                    &self.current_url.read_untracked(),
-                    self.base,
-                    &mut 0,
-                    &mut preloaders,
-                    &mut full_loaders,
-                    &mut state.outlets,
-                    self.set_is_routing.is_some(),
-                    0,
-                    &self.outer_owner,
-                );
-
-                let location = self.location.clone();
-                let is_back = location
-                    .as_ref()
-                    .map(|nav| nav.is_back().get_untracked())
-                    .unwrap_or(false);
-                // a navigation that only changes params has no preloads
-                let reuses_every_outlet = preloaders.is_empty();
-                Executor::spawn_local(async move {
-                    let loaded = join_all(preloaders)
-                        .await
-                        .into_iter()
-                        .flatten()
-                        .collect::<Vec<_>>();
-                    // a later navigation may have replaced or removed every
-                    // outlet this one loaded, which leaves nothing to show
-                    if reuses_every_outlet
-                        || loaded
-                            .iter()
-                            .any(|(_, preload)| !preload.is_aborted())
-                    {
-                        // tell each one of the outlet triggers that it's ready
-                        let notify = move || notify_loaded(loaded);
-                        if self.transition {
-                            start_view_transition(
-                                different_level,
-                                is_back,
-                                notify,
-                            );
-                        } else {
-                            notify();
-                        }
-                    }
-                });
-
-                let navigation = Rc::clone(&state.navigation);
-                Executor::spawn_local(async move {
-                    join_all(full_loaders).await;
-                    // a later navigation owns is_routing and the location
-                    if navigation.get() != navigation_id {
-                        return;
-                    }
-                    if let Some(set_is_routing) = self.set_is_routing {
-                        set_is_routing.set(false);
-                    }
-                    if let Some(loc) = location {
-                        loc.ready_to_complete();
-                    }
-                });
-
-                // if the top-level outlet is not rendered yet (fallback, or
-                // the initial load was still pending), show the view instead
-                if !matches!(state.view.borrow().state, EitherOf3::C(_)) {
-                    EitherOf3::<(), OwnedView<Fal>, AnyView>::C(
-                        top_level_outlet(&state.outlets, &self.outer_owner),
-                    )
-                    .rebuild(&mut *state.view.borrow_mut());
-                }
-            }
+        if let Some(set_is_routing) = self.set_is_routing {
+            set_is_routing.set(true);
         }
+
+        let mut preloaders = Vec::new();
+        let mut full_loaders = Vec::new();
+        let different_level = new_match.rebuild_nested_route(
+            &self.current_url.read_untracked(),
+            self.base,
+            &mut 0,
+            &mut preloaders,
+            &mut full_loaders,
+            &mut state.outlets,
+            self.set_is_routing.is_some(),
+            0,
+            &self.outer_owner,
+        );
+
+        let location = self.location.clone();
+        let is_back = location
+            .as_ref()
+            .map(|nav| nav.is_back().get_untracked())
+            .unwrap_or(false);
+        // a navigation that only changes params has no preloads
+        let reuses_every_outlet = preloaders.is_empty();
+        Executor::spawn_local(async move {
+            let loaded = join_all(preloaders)
+                .await
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+            // a later navigation may have replaced or removed every
+            // outlet this one loaded, which leaves nothing to show
+            if reuses_every_outlet
+                || loaded.iter().any(|(_, preload)| !preload.is_aborted())
+            {
+                // tell each one of the outlet triggers that it's ready
+                let notify = move || notify_loaded(loaded);
+                if self.transition {
+                    start_view_transition(different_level, is_back, notify);
+                } else {
+                    notify();
+                }
+            }
+        });
+
+        let navigation = Rc::clone(&state.navigation);
+        Executor::spawn_local(async move {
+            join_all(full_loaders).await;
+            // a later navigation owns is_routing and the location
+            if navigation.get() != navigation_id {
+                return;
+            }
+            if let Some(set_is_routing) = self.set_is_routing {
+                set_is_routing.set(false);
+            }
+            if let Some(loc) = location {
+                loc.ready_to_complete();
+            }
+        });
     }
 }
 
@@ -303,8 +248,8 @@ impl<Loc, Defs, Fal, FalFn> AddAnyAttr for NestedRoutesView<Loc, Defs, FalFn>
 where
     Loc: LocationProvider + Send,
     Defs: MatchNestedRoutes + Send + 'static,
-    FalFn: FnOnce() -> Fal + Send + 'static,
-    Fal: RenderHtml + 'static,
+    FalFn: FnOnce() -> Fal + Clone + Send + 'static,
+    Fal: IntoAny + 'static,
 {
     type Output<SomeNewAttr: leptos::attr::Attribute> =
         NestedRoutesView<Loc, Defs, FalFn>;
@@ -324,8 +269,8 @@ impl<Loc, Defs, FalFn, Fal> RenderHtml for NestedRoutesView<Loc, Defs, FalFn>
 where
     Loc: LocationProvider + Send,
     Defs: MatchNestedRoutes + Send + 'static,
-    FalFn: FnOnce() -> Fal + Send + 'static,
-    Fal: RenderHtml + 'static,
+    FalFn: FnOnce() -> Fal + Clone + Send + 'static,
+    Fal: IntoAny + 'static,
 {
     type AsyncOutput = Self;
     type Owned = Self;
@@ -389,41 +334,21 @@ where
 
             RouteList::register(RouteList::from(routes));
         } else {
-            let NestedRoutesView {
-                routes,
-                outer_owner,
-                current_url,
-                fallback,
-                base,
-                ..
-            } = self;
-            let current_url = current_url.read_untracked();
+            let (outlets, preloaders) = self.build_outlets();
 
-            let mut outlets = Vec::new();
-            let new_match = routes.match_route(current_url.path());
-            let view = match new_match {
-                None => Either::Left(fallback()),
-                Some(route) => {
-                    let mut loaders = Vec::new();
-                    route.build_nested_route(
-                        &current_url,
-                        base,
-                        &mut loaders,
-                        &mut outlets,
-                        &outer_owner,
-                    );
+            // outlets will not send their views if the loaders are never polled
+            // the loaders are async so that they can lazy-load routes in the browser,
+            // but they should always be synchronously available on the server
+            join_all(preloaders)
+                .now_or_never()
+                .expect("async routes not supported in SSR");
 
-                    // outlets will not send their views if the loaders are never polled
-                    // the loaders are async so that they can lazy-load routes in the browser,
-                    // but they should always be synchronously available on the server
-                    join_all(mem::take(&mut loaders))
-                        .now_or_never()
-                        .expect("async routes not supported in SSR");
-
-                    Either::Right(top_level_outlet(&outlets, &outer_owner))
-                }
-            };
-            view.to_html_with_buf(buf, position, flags, extra_attrs);
+            top_level_outlet(&outlets, &self.outer_owner).to_html_with_buf(
+                buf,
+                position,
+                flags,
+                extra_attrs,
+            );
         }
     }
 
@@ -436,53 +361,29 @@ where
     ) where
         Self: Sized,
     {
-        let NestedRoutesView {
-            routes,
-            outer_owner,
-            current_url,
-            fallback,
-            base,
-            ..
-        } = self;
-        let current_url = current_url.read_untracked();
+        let (outlets, preloaders) = self.build_outlets();
 
-        let mut outlets = Vec::new();
-        let new_match = routes.match_route(current_url.path());
-        let view = match new_match {
-            None => Either::Left(fallback()),
-            Some(route) => {
-                let mut loaders = Vec::new();
-                route.build_nested_route(
-                    &current_url,
-                    base,
-                    &mut loaders,
-                    &mut outlets,
-                    &outer_owner,
-                );
+        let preload_owners = outlets
+            .iter()
+            .map(|o| o.preload_owner.clone())
+            .collect::<Vec<_>>();
+        self.outer_owner
+            .with(|| Owner::on_cleanup(move || drop(preload_owners)));
 
-                let preload_owners = outlets
-                    .iter()
-                    .map(|o| o.preload_owner.clone())
-                    .collect::<Vec<_>>();
-                outer_owner
-                    .with(|| Owner::on_cleanup(move || drop(preload_owners)));
+        // outlets will not send their views if the loaders are never polled
+        // the loaders are async so that they can lazy-load routes in the browser,
+        // but they should always be synchronously available on the server
+        join_all(preloaders)
+            .now_or_never()
+            .expect("async routes not supported in SSR");
 
-                // outlets will not send their views if the loaders are never polled
-                // the loaders are async so that they can lazy-load routes in the browser,
-                // but they should always be synchronously available on the server
-                join_all(mem::take(&mut loaders))
-                    .now_or_never()
-                    .expect("async routes not supported in SSR");
-
-                Either::Right(top_level_outlet(&outlets, &outer_owner))
-            }
-        };
-        view.to_html_async_with_buf::<OUT_OF_ORDER>(
-            buf,
-            position,
-            flags,
-            extra_attrs,
-        );
+        top_level_outlet(&outlets, &self.outer_owner)
+            .to_html_async_with_buf::<OUT_OF_ORDER>(
+                buf,
+                position,
+                flags,
+                extra_attrs,
+            );
     }
 
     fn hydrate<const FROM_SERVER: bool>(
@@ -490,59 +391,21 @@ where
         cursor: &Cursor,
         position: &PositionState,
     ) -> Self::State {
-        let NestedRoutesView {
-            routes,
-            outer_owner,
-            current_url,
-            fallback,
-            base,
-            ..
-        } = self;
-
-        let mut loaders = Vec::new();
-        let mut outlets = Vec::new();
-        let url = current_url.read_untracked();
-        let path = url.path().to_string();
-
-        // match the route
-        let new_match = routes.match_route(url.path());
-
-        // start with an empty view because we'll be loading routes async
-        let view = Rc::new(RefCell::new(
-            match new_match {
-                None => {
-                    // the fallback may navigate, which writes the URL signal
-                    drop(url);
-                    EitherOf3::B(
-                        outer_owner.child().with(|| OwnedView::new(fallback())),
-                    )
-                }
-                Some(route) => {
-                    route.build_nested_route(
-                        &url,
-                        base,
-                        &mut loaders,
-                        &mut outlets,
-                        &outer_owner,
-                    );
-                    drop(url);
-
-                    join_all(mem::take(&mut loaders)).now_or_never().expect(
-                        "lazy routes not supported with hydrate_body(); use \
-                         hydrate_lazy() instead",
-                    );
-                    EitherOf3::C(top_level_outlet(&outlets, &outer_owner))
-                }
-            }
-            .hydrate::<FROM_SERVER>(cursor, position),
-        ));
+        let path = self.current_url.read_untracked().path().to_string();
+        let (outlets, preloaders) = self.build_outlets();
+        join_all(preloaders).now_or_never().expect(
+            "lazy routes not supported with hydrate_body(); use \
+             hydrate_lazy() instead",
+        );
+        let view = top_level_outlet(&outlets, &self.outer_owner)
+            .hydrate::<FROM_SERVER>(cursor, position);
 
         NestedRouteViewState {
             path,
-            current_url,
+            current_url: self.current_url,
             outlets,
             view,
-            outer_owner,
+            outer_owner: self.outer_owner,
             navigation: Default::default(),
         }
     }
@@ -552,57 +415,19 @@ where
         cursor: &Cursor,
         position: &PositionState,
     ) -> Self::State {
-        let NestedRoutesView {
-            routes,
-            outer_owner,
-            current_url,
-            fallback,
-            base,
-            ..
-        } = self;
-
-        let mut loaders = Vec::new();
-        let mut outlets = Vec::new();
-        let url = current_url.read_untracked();
-        let path = url.path().to_string();
-
-        // match the route
-        let new_match = routes.match_route(url.path());
-
-        // start with an empty view because we'll be loading routes async
-        let view = Rc::new(RefCell::new(
-            match new_match {
-                None => {
-                    // the fallback may navigate, which writes the URL signal
-                    drop(url);
-                    EitherOf3::B(
-                        outer_owner.child().with(|| OwnedView::new(fallback())),
-                    )
-                }
-                Some(route) => {
-                    route.build_nested_route(
-                        &url,
-                        base,
-                        &mut loaders,
-                        &mut outlets,
-                        &outer_owner,
-                    );
-                    drop(url);
-
-                    join_all(mem::take(&mut loaders)).await;
-                    EitherOf3::C(top_level_outlet(&outlets, &outer_owner))
-                }
-            }
+        let path = self.current_url.read_untracked().path().to_string();
+        let (outlets, preloaders) = self.build_outlets();
+        join_all(preloaders).await;
+        let view = top_level_outlet(&outlets, &self.outer_owner)
             .hydrate_async(cursor, position)
-            .await,
-        ));
+            .await;
 
         NestedRouteViewState {
             path,
-            current_url,
+            current_url: self.current_url,
             outlets,
             view,
-            outer_owner,
+            outer_owner: self.outer_owner,
             navigation: Default::default(),
         }
     }
@@ -612,10 +437,29 @@ where
     }
 }
 
+/// What a route provides to its view.
+#[derive(Clone)]
+struct RouteData {
+    child: ChildRoute,
+    params: ArcMemo<ParamsMap>,
+    url: ArcRwSignal<Url>,
+    matched: Matched,
+}
+
+impl RouteData {
+    fn provide(&self) {
+        provide_context(self.child.clone());
+        provide_context(self.params.clone());
+        provide_context(self.url.clone());
+        provide_context(self.matched.clone());
+    }
+}
+
 type OutletViewFn = Box<dyn FnMut(Owner) -> Suspend<AnyView> + Send>;
 
 pub(crate) struct RouteContext {
-    id: RouteMatchId,
+    // `None` for the fallback
+    id: Option<RouteMatchId>,
     trigger: ArcTrigger,
     url: ArcRwSignal<Url>,
     params: ArcRwSignal<ParamsMap>,
@@ -746,13 +590,36 @@ fn notify_loaded(loaded: impl IntoIterator<Item = (ArcTrigger, AbortHandle)>) {
     }
 }
 
-fn own_params<Child: MatchParams>(
-    match_params: Vec<(Cow<'static, str>, String)>,
-    child: Option<&Child>,
-) -> ParamsMap {
-    let child_len = child.map_or(0, |child| child.to_params().len());
-    let own_len = match_params.len().saturating_sub(child_len);
-    match_params.into_iter().take(own_len).collect()
+/// The parts of a match, or the fallback.
+struct RouteMatch<View, Child> {
+    /// `None` for the fallback.
+    id: Option<RouteMatchId>,
+    params: ParamsMap,
+    own_params: ParamsMap,
+    matched: String,
+    view: View,
+    child: Option<Child>,
+}
+
+fn into_parts<Match>(route: Match) -> RouteMatch<impl ChooseView, Match::Child>
+where
+    Match: MatchInterface + MatchParams,
+{
+    let id = Some(route.as_id());
+    let matched = route.as_matched().to_owned();
+    let params = route.to_params();
+    let (view, child) = route.into_view_and_child();
+    // the params of a match include those of the matches below it
+    let child_len = child.as_ref().map_or(0, |child| child.to_params().len());
+    let own_len = params.len().saturating_sub(child_len);
+    RouteMatch {
+        id,
+        own_params: params.iter().take(own_len).cloned().collect(),
+        params: params.into_iter().collect(),
+        matched,
+        view,
+        child,
+    }
 }
 
 /// A navigation's wait for the view of an outlet that it replaces.
@@ -798,9 +665,10 @@ trait AddNestedRoute {
     ) -> u8;
 }
 
-impl<Match> AddNestedRoute for Match
+impl<View, Child> AddNestedRoute for RouteMatch<View, Child>
 where
-    Match: MatchInterface + MatchParams,
+    View: ChooseView,
+    Child: MatchInterface + MatchParams,
 {
     fn build_nested_route(
         self,
@@ -811,11 +679,19 @@ where
         outer_owner: &Owner,
     ) {
         let orig_url = url;
+        let RouteMatch {
+            id,
+            params,
+            own_params,
+            matched,
+            view,
+            child,
+        } = self;
 
         // the params signal can be updated to allow the same outlet to update to changes in the
         // params, even if there's not a route match change
-        let match_params = self.to_params();
-        let params = ArcRwSignal::new(match_params.iter().cloned().collect());
+        let params = ArcRwSignal::new(params);
+        let own_params = ArcRwSignal::new(own_params);
 
         // the URL signal is used for access to things like search query
         // this is provided per nested route, specifically so that navigating *away* from a route
@@ -825,11 +701,7 @@ where
 
         // the matched signal will also be updated on every match
         // it's used for relative route resolution
-        let matched = ArcRwSignal::new(self.as_matched().to_string());
-        let id = self.as_id();
-        let (view, child) = self.into_view_and_child();
-        let own_params =
-            ArcRwSignal::new(own_params(match_params, child.as_ref()));
+        let matched = ArcRwSignal::new(matched);
         let (parent_params, parent_matches): (Vec<_>, Vec<_>) = outlets
             .iter()
             .map(|route| (route.own_params.clone(), route.matched.clone()))
@@ -891,28 +763,25 @@ where
 
         // send the initial view through the channel, and recurse through the children
         let preloader = ScopedFuture::new({
-            let url = outlet.url.clone();
-            let matched = Matched(matched_including_parents);
+            let data = id.map(|_| RouteData {
+                child: outlet.child.clone(),
+                params: params_including_parents,
+                url: outlet.url.clone(),
+                matched: Matched(matched_including_parents),
+            });
             let view_fn = Arc::clone(&outlet.view_fn);
             let route_owner = Arc::clone(&outlet.owner);
             let outlet = outlet.clone();
-            let params = params_including_parents.clone();
-            let url = url.clone();
-            let matched = matched.clone();
             async move {
-                provide_context(params.clone());
-                provide_context(url.clone());
-                provide_context(matched.clone());
                 outlet
                     .preload_owner
                     .with(|| {
-                        provide_context(params.clone());
-                        provide_context(url.clone());
-                        provide_context(matched.clone());
+                        if let Some(data) = &data {
+                            data.provide();
+                        }
                         ScopedFuture::new(view.preload())
                     })
                     .await;
-                let child = outlet.child.clone();
                 let data_owner = outlet.preload_owner.clone();
                 *view_fn.lock().or_poisoned() =
                     Box::new(move |owner_where_used| {
@@ -921,19 +790,13 @@ where
                         retain_data_owner(&owner_where_used, &data_owner);
                         let chosen_tx = Arc::clone(&chosen_tx);
                         let view = view.clone();
-                        let child = child.clone();
-                        let params = params.clone();
-                        let url = url.clone();
-                        let matched = matched.clone();
+                        let data = data.clone();
                         owner_where_used.with({
-                            let matched = matched.clone();
                             || {
-                                let child = child.clone();
                                 Suspend::new(Box::pin(async move {
-                                    provide_context(child.clone());
-                                    provide_context(params.clone());
-                                    provide_context(url.clone());
-                                    provide_context(matched.clone());
+                                    if let Some(data) = &data {
+                                        data.provide();
+                                    }
                                     let view = SendWrapper::new(
                                         ScopedFuture::new(view.choose()),
                                     );
@@ -943,10 +806,13 @@ where
                                     {
                                         _ = tx.send(());
                                     }
-                                    let view = MatchedRoute(
-                                        matched.0.get_untracked(),
-                                        view,
-                                    );
+                                    let matched = match data {
+                                        Some(data) => {
+                                            data.matched.0.get_untracked()
+                                        }
+                                        None => "fallback".into(),
+                                    };
+                                    let view = MatchedRoute(matched, view);
 
                                     OwnedView::new(view).into_any()
                                 })
@@ -967,7 +833,7 @@ where
         // this is important because to build the view, we need access to the outlet
         // and the outlet will be returned from building this child
         if let Some(child) = child {
-            child.build_nested_route(
+            into_parts(child).build_nested_route(
                 orig_url,
                 base,
                 loaders,
@@ -1026,16 +892,14 @@ where
                 // a unique ID for each route, which allows us to compare when we get new matches
                 // if two IDs are the same, we do not rerender, but only update the params
                 // if the IDs are different, we need to replace the remainder of the tree
-                let id = self.as_id();
-
-                // build new params and matched strings
-                let match_params = self.to_params();
-                let new_params =
-                    match_params.iter().cloned().collect::<ParamsMap>();
-                let new_match = self.as_matched().to_owned();
-
-                let (view, child) = self.into_view_and_child();
-                let new_own_params = own_params(match_params, child.as_ref());
+                let RouteMatch {
+                    id,
+                    params: new_params,
+                    own_params: new_own_params,
+                    matched: new_match,
+                    view,
+                    child,
+                } = self;
 
                 // if the IDs don't match, everything below in the tree needs to be swapped:
                 // 1) replace this outlet with the next view, with a new owner and new signals for
@@ -1107,21 +971,21 @@ where
                     // the trigger runs again
                     let preloader = ScopedFuture::new({
                         let trigger = current.trigger.clone();
-                        let url = current.url.clone();
-                        let matched = Matched(matched_including_parents);
+                        let data = id.map(|_| RouteData {
+                            child: outlet.child.clone(),
+                            params: params_including_parents,
+                            url: current.url.clone(),
+                            matched: Matched(matched_including_parents),
+                        });
                         let view_fn = Arc::clone(&current.view_fn);
                         let route_owner = Arc::clone(&current.owner);
-                        let child = outlet.child.clone();
                         async move {
-                            let child = child.clone();
                             outlet
                                 .preload_owner
                                 .with(|| {
-                                    provide_context(
-                                        params_including_parents.clone(),
-                                    );
-                                    provide_context(url.clone());
-                                    provide_context(matched.clone());
+                                    if let Some(data) = &data {
+                                        data.provide();
+                                    }
                                     ScopedFuture::new(async {
                                         if set_is_routing {
                                             AsyncTransition::run(|| {
@@ -1148,18 +1012,13 @@ where
                                     let view = view.clone();
                                     let full_tx = Arc::clone(&full_tx);
                                     let chosen_tx = Arc::clone(&chosen_tx);
-                                    let child = child.clone();
-                                    let params =
-                                        params_including_parents.clone();
-                                    let url = url.clone();
-                                    let matched = matched.clone();
+                                    let data = data.clone();
                                     Suspend::new(Box::pin(async move {
                                         let view = SendWrapper::new(
                                             owner_where_used.with(|| {
-                                                provide_context(child.clone());
-                                                provide_context(params);
-                                                provide_context(url);
-                                                provide_context(matched);
+                                                if let Some(data) = &data {
+                                                    data.provide();
+                                                }
                                                 ScopedFuture::new(async move {
                                                     if set_is_routing {
                                                         AsyncTransition::run(
@@ -1211,7 +1070,7 @@ where
 
                     // if this children has matches, then rebuild the lower section of the tree
                     if let Some(child) = child {
-                        child.build_nested_route(
+                        into_parts(child).build_nested_route(
                             url,
                             base,
                             preloaders,
@@ -1233,7 +1092,7 @@ where
                 current.url.set(url.to_owned());
                 if let Some(child) = child {
                     *items += 1;
-                    child.rebuild_nested_route(
+                    into_parts(child).rebuild_nested_route(
                         url,
                         base,
                         items,
@@ -1253,10 +1112,7 @@ where
     }
 }
 
-impl<Fal> Mountable for NestedRouteViewState<Fal>
-where
-    Fal: Render,
-{
+impl Mountable for NestedRouteViewState {
     fn unmount(&mut self) {
         self.view.unmount();
     }
@@ -1292,12 +1148,10 @@ fn retain_data_owner(view_owner: &Owner, data_owner: &Owner) {
 
 fn top_level_outlet(outlets: &[RouteContext], outer_owner: &Owner) -> AnyView {
     let outlet = outlets.first().unwrap();
-    let child = outlet.child.clone();
     let view_fn = outlet.view_fn.clone();
     let trigger = outlet.trigger.clone();
     let outlet_owner = outer_owner.child();
     outlet_owner.with(|| {
-        provide_context(child.clone());
         let outer_owner = outer_owner.clone();
         OwnedView::new(move || {
             trigger.track();
