@@ -108,6 +108,14 @@ impl<T: 'static> Plain<T> {
             .ok()
             .map(|guard| Plain { guard })
     }
+
+    /// Takes a reference-counted read guard on the given lock, blocking the current thread
+    /// until any writer has released it. Returns `None` only if the lock is poisoned.
+    pub fn new_blocking(inner: Arc<RwLock<T>>) -> Option<Self> {
+        ArcRwLockReadGuardian::take(inner)
+            .ok()
+            .map(|guard| Plain { guard })
+    }
 }
 
 impl<T> Deref for Plain<T> {
