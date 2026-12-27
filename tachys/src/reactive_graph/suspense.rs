@@ -235,6 +235,7 @@ where
         // await, if they have already been cleaned up
         let (abort_handle, abort_registration) = AbortHandle::new_pair();
         let fut = Abortable::new(inner, abort_registration);
+        let cleaned_up = abort_handle.clone();
         on_cleanup(move || abort_handle.abort());
 
         // get a unique ID if there's a SuspenseContext
@@ -264,7 +265,10 @@ where
                 // edge cases in which a rebuild can't happen while unmounted because the DOM node
                 // has no parent
                 Executor::tick().await;
-                if let Ok(value) = value {
+                // this may have been cleaned up while it waited for the tick
+                if let Ok(value) = value
+                    && !cleaned_up.is_aborted()
+                {
                     // a nested `Suspend` that is rebuilt here can keep the previous view's
                     // values alive until it resolves in turn
                     let rebuild =
