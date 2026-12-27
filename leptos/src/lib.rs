@@ -277,6 +277,34 @@ where
 {
     ::std::sync::Arc::new(::std::sync::Mutex::new(f))
 }
+
+/// Type-erases a view.
+///
+/// Helper used by the macros when compiled with `RUSTFLAGS="--cfg erase_components"`.
+#[doc(hidden)]
+#[cfg(erase_components)]
+pub fn __erase_view<T: IntoView>(view: T) -> tachys::view::any_view::AnyView {
+    tachys::view::any_view::IntoAny::into_any(view)
+}
+
+/// Like [`__erase_view`], for the body of a component that contains `return` or `?`.
+#[doc(hidden)]
+#[cfg(erase_components)]
+pub fn __erase_view_from<T: IntoView>(
+    view: impl FnOnce() -> T,
+) -> tachys::view::any_view::AnyView {
+    __erase_view(view())
+}
+
+/// Collects the children in a `view!`.
+#[doc(hidden)]
+#[cfg(erase_components)]
+pub fn __static_vec<T, const N: usize>(
+    children: [T; N],
+) -> tachys::view::iterators::StaticVec<T> {
+    Vec::from(children).into()
+}
+
 #[doc(hidden)]
 pub use typed_builder;
 #[doc(hidden)]

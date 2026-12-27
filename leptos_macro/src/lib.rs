@@ -745,9 +745,12 @@ fn component_macro(
 
     if let (Ok(unexpanded), Ok(model)) = (&mut dummy, parse_result) {
         let mut errors = diagnostics::Errors::default();
+        let is_body_erased =
+            !is_transparent && island.is_none() && unexpanded.erase_body();
         let expanded = model
             .is_transparent(is_transparent)
             .is_lazy(is_lazy)
+            .is_body_erased(is_body_erased)
             .with_island(island)
             .expand(&mut errors);
         if !matches!(unexpanded.vis, Visibility::Public(_)) {

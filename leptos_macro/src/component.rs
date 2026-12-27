@@ -9,20 +9,21 @@ use convert_case::{
 };
 use itertools::Itertools;
 use leptos_hot_reload::parsing::value_to_string;
-use proc_macro2::{Ident, Span, TokenStream};
+use proc_macro2::{Ident, Span, TokenStream, TokenTree};
 use quote::{ToTokens, TokenStreamExt, format_ident, quote, quote_spanned};
 use syn::{
     AngleBracketedGenericArguments, Attribute, FnArg, GenericArgument,
     GenericParam, Item, ItemFn, LitStr, Meta, Pat, PatIdent, Path,
     PathArguments, ReturnType, Signature, Stmt, Type, TypeImplTrait, TypeParam,
-    TypePath, Visibility, parse::Parse, parse_quote, spanned::Spanned,
-    token::Colon, visit_mut::VisitMut,
+    TypePath, Visibility, parse::Parse, parse_quote, parse_quote_spanned,
+    spanned::Spanned, token::Colon, visit_mut::VisitMut,
 };
 
 pub struct Model {
     validation_error: Option<syn::Error>,
     is_transparent: bool,
     is_lazy: bool,
+    is_body_erased: bool,
     island: Option<String>,
     docs: Docs,
     unknown_attrs: UnknownAttrs,
@@ -86,6 +87,7 @@ impl Parse for Model {
             validation_error,
             is_transparent: false,
             is_lazy: false,
+            is_body_erased: false,
             island: None,
             docs,
             unknown_attrs,
@@ -174,6 +176,7 @@ impl Model {
             validation_error: _,
             is_transparent,
             is_lazy,
+            is_body_erased,
             island,
             docs,
             unknown_attrs,
@@ -364,6 +367,7 @@ impl Model {
         let component = if *is_transparent {
             body_expr
         } else if cfg!(feature = "__internal_erase_components")
+            && !is_body_erased
             && !matches!(ret, ReturnType::Default)
         {
             quote! {
@@ -679,6 +683,13 @@ impl Model {
     }
 
     #[allow(clippy::wrong_self_convention)]
+    pub fn is_body_erased(mut self, is_body_erased: bool) -> Self {
+        self.is_body_erased = is_body_erased;
+
+        self
+    }
+
+    #[allow(clippy::wrong_self_convention)]
     pub fn with_island(mut self, island: Option<String>) -> Self {
         self.island = island;
 
@@ -720,6 +731,57 @@ impl Parse for DummyModel {
             body,
         })
     }
+}
+
+impl DummyModel {
+    /// With `--cfg erase_components`, makes a body that returns `impl IntoView` return `AnyView`,
+    /// and returns whether it did.
+    pub(crate) fn erase_body(&mut self) -> bool {
+        if !cfg!(feature = "__internal_erase_components") {
+            return false;
+        }
+        let ReturnType::Type(_, ty) = &mut self.sig.output else {
+            return false;
+        };
+        let Type::ImplTrait(TypeImplTrait { bounds, .. }) = ty.as_ref() else {
+            return false;
+        };
+        let is_view = bounds.iter().any(|bound| {
+            matches!(bound, syn::TypeParamBound::Trait(bound)
+                if bound.path.segments.last().is_some_and(|s| s.ident == "IntoView"))
+        });
+        if !is_view {
+            return false;
+        }
+
+        let span = Span::call_site().located_at(ty.span());
+        let body = &self.body;
+        // The braces and the closure keep the span of the body, because Clippy skips some lints for
+        // a function or closure that comes from a macro.
+        self.body = if may_return_early(body.clone()) {
+            // `return` and `?` give the view as it is, so they have to leave a closure instead
+            let erase = quote_spanned! {span=> ::leptos::__erase_view_from };
+            quote_spanned!(body.span()=> { #erase(move || -> _ #body) })
+        } else {
+            // in a tuple, because `unused_braces` objects to a block that is an argument itself
+            let erase = quote_spanned! {span=> ::leptos::__erase_view };
+            quote_spanned!(body.span()=> { #erase((#body,).0) })
+        };
+        **ty = parse_quote_spanned! {span=>
+            ::leptos::tachys::view::any_view::AnyView
+        };
+        true
+    }
+}
+
+/// Whether the tokens contain `return` or `?`, even if it only leaves a closure in them.
+fn may_return_early(tokens: TokenStream) -> bool {
+    tokens.into_iter().any(|token| match token {
+        TokenTree::Ident(ident) => ident == "return",
+        TokenTree::Punct(punct) => punct.as_char() == '?',
+        TokenTree::Group(group) => may_return_early(group.stream()),
+        TokenTree::Literal(_) => false,
+    })
 }
 
 impl ToTokens for DummyModel {
