@@ -101,10 +101,12 @@ fn effect_base() -> (Receiver, Owner, Arc<RwLock<EffectInner>>) {
     observer.notify();
 
     let owner = Owner::new();
+    owner.set_effect_pending();
     let inner = Arc::new(RwLock::new(EffectInner {
         dirty: true,
         observer,
         sources: SourceSet::new(),
+        owner: Some(owner.downgrade()),
     }));
 
     (rx, owner, inner)
@@ -180,6 +182,9 @@ impl Effect<LocalStorage> {
 
                 async move {
                     while rx.next().await.is_some() {
+                        let Some(_run) = owner.effect_ready(&subscriber) else {
+                            continue;
+                        };
                         if !owner.paused()
                             && (subscriber.with_observer(|| {
                                 subscriber.update_if_necessary()
@@ -332,6 +337,9 @@ impl Effect<LocalStorage> {
 
                 async move {
                     while rx.next().await.is_some() {
+                        let Some(_run) = owner.effect_ready(&subscriber) else {
+                            continue;
+                        };
                         if !owner.paused()
                             && (subscriber.with_observer(|| {
                                 subscriber.update_if_necessary()
@@ -416,6 +424,9 @@ impl Effect<SyncStorage> {
 
             async move {
                 while rx.next().await.is_some() {
+                    let Some(_run) = owner.effect_ready(&subscriber) else {
+                        continue;
+                    };
                     if !owner.paused()
                         && (subscriber
                             .with_observer(|| subscriber.update_if_necessary())
@@ -470,6 +481,9 @@ impl Effect<SyncStorage> {
 
                 async move {
                     while rx.next().await.is_some() {
+                        let Some(_run) = owner.effect_ready(&subscriber) else {
+                            continue;
+                        };
                         if !owner.paused()
                             && (subscriber.with_observer(|| {
                                 subscriber.update_if_necessary()

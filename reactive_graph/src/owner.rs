@@ -1,5 +1,6 @@
 //! The reactive ownership model, which manages effect cancellation, cleanups, and arena allocation.
 
+use crate::graph::{AnySubscriber, ReactiveNode};
 #[cfg(feature = "hydration")]
 use hydration_context::{
     SerializedDataId, SerializedDataIdScope, SharedContext,
@@ -78,7 +79,7 @@ impl Owner {
 ///
 /// This is useful for capturing an owner reference without creating reference
 /// cycles that would prevent the owner from being dropped and cleaned up.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct WeakOwner {
     inner: Weak<RwLock<OwnerInner>>,
     #[cfg(feature = "hydration")]
@@ -179,6 +180,7 @@ impl Owner {
                     .map(|parent| parent.read().or_poisoned().arena.clone())
                     .unwrap_or_default(),
                 paused: false,
+                effects: Default::default(),
             })),
             #[cfg(feature = "hydration")]
             shared_context,
@@ -209,6 +211,7 @@ impl Owner {
                 #[cfg(feature = "sandboxed-arenas")]
                 arena: Default::default(),
                 paused: false,
+                effects: Default::default(),
             })),
             #[cfg(feature = "hydration")]
             shared_context,
@@ -253,6 +256,7 @@ impl Owner {
                 #[cfg(feature = "sandboxed-arenas")]
                 arena,
                 paused,
+                effects: Default::default(),
             })),
             #[cfg(feature = "hydration")]
             shared_context: self.shared_context.clone(),
@@ -327,6 +331,7 @@ impl Owner {
                 #[cfg(feature = "sandboxed-arenas")]
                 arena: inner.arena.clone(),
                 paused: inner.paused,
+                effects: Default::default(),
             })),
             #[cfg(feature = "hydration")]
             shared_context: self.shared_context.clone(),
@@ -635,6 +640,136 @@ pub(crate) struct OwnerInner {
     #[cfg(feature = "sandboxed-arenas")]
     arena: Arc<RwLock<ArenaMap>>,
     paused: bool,
+    effects: PendingEffects,
+}
+
+#[derive(Default)]
+struct PendingEffects {
+    // whether this owner's effect is pending
+    pending: bool,
+    // whether this owner's effect is running
+    running: bool,
+    // how many pending and running effects this owner's children have
+    pending_children: usize,
+    // effects below this owner waiting until it and its children are done
+    waiting: Vec<AnySubscriber>,
+}
+
+impl PendingEffects {
+    fn blocks(&self, check_children: bool) -> bool {
+        self.pending
+            || self.running
+            || (check_children && self.pending_children > 0)
+    }
+}
+
+/// Held while an effect runs, and then notifies the effects that are
+/// waiting for it.
+pub(crate) struct EffectRun(Arc<RwLock<OwnerInner>>);
+
+impl Drop for EffectRun {
+    fn drop(&mut self) {
+        clear_effect(&self.0, |effects| &mut effects.running);
+    }
+}
+
+impl Owner {
+    /// Marks this owner's effect pending.
+    pub(crate) fn set_effect_pending(&self) {
+        let parent = {
+            let mut lock = self.inner.write().or_poisoned();
+            if mem::replace(&mut lock.effects.pending, true) {
+                return;
+            }
+            lock.parent.as_ref().and_then(Weak::upgrade)
+        };
+        if let Some(parent) = parent {
+            parent.write().or_poisoned().effects.pending_children += 1;
+        }
+    }
+
+    /// Returns `None` if there is a pending effect that might dispose this owner's effect.
+    /// If that's the case, `subscriber` will be notified again once that effect has run.
+    ///
+    /// Effect A can dispose Effect B if A's owner is an ancestor of B's owner.
+    pub(crate) fn effect_ready(
+        &self,
+        subscriber: &AnySubscriber,
+    ) -> Option<EffectRun> {
+        let mut next = self.inner.read().or_poisoned().parent.clone();
+        // the parent's pending children include this effect
+        let mut check_children = false;
+        while let Some(owner) = next.as_ref().and_then(Weak::upgrade) {
+            let lock = owner.read().or_poisoned();
+            if !lock.effects.blocks(check_children) {
+                next = lock.parent.clone();
+                check_children = true;
+                continue;
+            }
+            drop(lock);
+            let mut lock = owner.write().or_poisoned();
+            if lock.effects.blocks(check_children) {
+                if !lock.effects.waiting.contains(subscriber) {
+                    lock.effects.waiting.push(subscriber.clone());
+                }
+                return None;
+            }
+            next = lock.parent.clone();
+            check_children = true;
+        }
+        let parent = {
+            let mut lock = self.inner.write().or_poisoned();
+            lock.effects.running = true;
+            if mem::take(&mut lock.effects.pending) {
+                None
+            } else {
+                lock.parent.as_ref().and_then(Weak::upgrade)
+            }
+        };
+        if let Some(parent) = parent {
+            parent.write().or_poisoned().effects.pending_children += 1;
+        }
+        Some(EffectRun(Arc::clone(&self.inner)))
+    }
+
+    /// Called when the effect this owner belongs to is disposed.
+    pub(crate) fn effect_disposed(&self) {
+        clear_effect(&self.inner, |effects| &mut effects.pending);
+    }
+}
+
+fn clear_effect(
+    owner: &RwLock<OwnerInner>,
+    flag: impl FnOnce(&mut PendingEffects) -> &mut bool,
+) {
+    let parent = {
+        let mut lock = owner.write().or_poisoned();
+        if !mem::take(flag(&mut lock.effects)) {
+            return;
+        }
+        lock.parent.as_ref().and_then(Weak::upgrade)
+    };
+    if let Some(parent) = parent {
+        let mut lock = parent.write().or_poisoned();
+        lock.effects.pending_children =
+            lock.effects.pending_children.saturating_sub(1);
+        drop(lock);
+        wake_waiting(&parent, true);
+    }
+    wake_waiting(owner, false);
+}
+
+fn wake_waiting(owner: &RwLock<OwnerInner>, check_children: bool) {
+    let waiting = {
+        let mut lock = owner.write().or_poisoned();
+        if lock.effects.blocks(check_children) {
+            return;
+        }
+        mem::take(&mut lock.effects.waiting)
+    };
+    for subscriber in waiting {
+        subscriber.mark_check();
+    }
 }
 
 impl OwnerInner {
@@ -672,6 +807,20 @@ impl Drop for OwnerInner {
         // Fields otherwise drop after the arena guard restores the caller.
         #[cfg(feature = "sandboxed-arenas")]
         let _contexts = mem::take(&mut self.contexts);
+
+        if mem::take(&mut self.effects.pending)
+            && let Some(parent) = self.parent.as_ref().and_then(Weak::upgrade)
+        {
+            {
+                let mut lock = parent.write().or_poisoned();
+                lock.effects.pending_children =
+                    lock.effects.pending_children.saturating_sub(1);
+            }
+            wake_waiting(&parent, true);
+        }
+        for subscriber in mem::take(&mut self.effects.waiting) {
+            subscriber.mark_check();
+        }
 
         for child in std::mem::take(&mut self.children) {
             if let Some(child) = child.upgrade() {
@@ -977,5 +1126,18 @@ mod tests {
 
         // a run that created nothing has nothing to keep
         owner.with_deferred_cleanup(|| assert!(PreviousRun::keep().is_none()));
+    }
+
+    #[test]
+    fn effect_waits_once_however_often_it_is_woken() {
+        let parent = Owner::new();
+        let owner = parent.child();
+        parent.set_effect_pending();
+        let subscriber = crate::graph::ToAnySubscriber::to_any_subscriber(
+            &crate::computed::ArcMemo::new(|_| 0),
+        );
+        assert!(owner.effect_ready(&subscriber).is_none());
+        assert!(owner.effect_ready(&subscriber).is_none());
+        assert_eq!(parent.inner.read().or_poisoned().effects.waiting.len(), 1);
     }
 }
