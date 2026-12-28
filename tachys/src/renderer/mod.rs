@@ -19,6 +19,13 @@ pub mod dom;
 /// methods rather than directly manipulating the DOM inline.
 pub type Rndr = dom::Dom;
 
+/// Whether this is a server build for a target without JavaScript, where every call to the DOM
+/// panics.
+pub(crate) const SERVER_WITHOUT_DOM: bool = cfg!(all(
+    feature = "ssr",
+    any(not(target_family = "wasm"), target_os = "wasi")
+));
+
 /// Types used by the renderer.
 ///
 /// See [`Rndr`] for additional information on this rendering approach.
