@@ -205,6 +205,21 @@ where
     T: RenderHtml,
 {
     fn into_any(self) -> AnyView {
+        #[cfg(not(erase_components))]
+        {
+            AnyView::new(self)
+        }
+        #[cfg(erase_components)]
+        {
+            self.__into_any_view()
+        }
+    }
+}
+
+impl AnyView {
+    /// Erases the type of a view, but not the types of the views inside it.
+    #[doc(hidden)]
+    pub fn new<T: RenderHtml>(view: T) -> Self {
         #[cfg(feature = "ssr")]
         fn dry_resolve<T: RenderHtml + 'static>(value: &mut Erased) {
             value.get_mut::<T>().dry_resolve();
@@ -216,7 +231,9 @@ where
         ) -> Pin<Box<dyn Future<Output = AnyView> + Send>> {
             use futures::FutureExt;
 
-            async move { value.into_inner::<T>().resolve().await.into_any() }
+            // the browser hydrates the view as it was before it was resolved, so erasing more
+            // of it here could add placeholders that the browser does not expect
+            async move { AnyView::new(value.into_inner::<T>().resolve().await) }
                 .boxed()
         }
 
@@ -234,7 +251,7 @@ where
                 flags,
                 extra_attrs,
             );
-            if !T::EXISTS {
+            if !T::EXISTS && flags.hydrate {
                 buf.push_str("<!--<() />-->");
             }
         }
@@ -253,7 +270,7 @@ where
                 flags,
                 extra_attrs,
             );
-            if !T::EXISTS {
+            if !T::EXISTS && flags.hydrate {
                 buf.push_sync("<!--<() />-->");
             }
         }
@@ -272,7 +289,7 @@ where
                 flags,
                 extra_attrs,
             );
-            if !T::EXISTS {
+            if !T::EXISTS && flags.hydrate {
                 buf.push_sync("<!--<() />-->");
             }
         }
@@ -370,7 +387,7 @@ where
             value.into_inner::<T>().add_any_attr(attr).into_any()
         }
 
-        let value = self.into_owned();
+        let value = view.into_owned();
         AnyView {
             type_id: TypeId::of::<T::Owned>(),
             build: build::<T::Owned>,
@@ -664,6 +681,11 @@ impl RenderHtml for AnyView {
     }
 
     fn into_owned(self) -> Self::Owned {
+        self
+    }
+
+    #[cfg(erase_components)]
+    fn __into_any_view(self) -> AnyView {
         self
     }
 }
