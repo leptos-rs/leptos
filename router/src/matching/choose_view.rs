@@ -55,11 +55,16 @@ pub struct Lazy<T> {
     data: ArcStoredValue<Option<T>>,
 }
 
-impl<T> Clone for Lazy<T> {
+impl<T> Clone for Lazy<T>
+where
+    T: Clone + 'static,
+{
     fn clone(&self) -> Self {
         Self {
             ty: self.ty,
-            data: self.data.clone(),
+            // not shared: a navigation that loads the route again does not
+            // replace the data of the view on screen
+            data: ArcStoredValue::new(self.data.read_value().clone()),
         }
     }
 }
