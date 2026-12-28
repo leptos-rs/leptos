@@ -179,6 +179,20 @@ use std::{
 #[doc(hidden)]
 pub use xxhash_rust;
 
+#[doc(hidden)]
+pub const fn trim_leading_slashes(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && bytes[i] == b'/' {
+        i += 1;
+    }
+    let (_, rest) = bytes.split_at(i);
+    match std::str::from_utf8(rest) {
+        Ok(s) => s,
+        Err(_) => unreachable!(),
+    }
+}
+
 type ServerFnServerRequest<Fn> = <<Fn as ServerFn>::Server as crate::Server<
     <Fn as ServerFn>::Error,
     <Fn as ServerFn>::InputStreamError,

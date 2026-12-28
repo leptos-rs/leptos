@@ -127,4 +127,45 @@ pub mod tests {
             TypeId::of::<Http<codec::PostUrl, codec::Json>>()
         );
     }
+
+    #[test]
+    fn server_const_endpoint() {
+        mod routes {
+            pub const NESTED_ENDPOINT: &str = "///nested/endpoint";
+        }
+
+        const PLAIN_ENDPOINT: &str = "plain_endpoint";
+        const SLASH_ENDPOINT: &str = "/slash/endpoint";
+        const EMPTY_ENDPOINT: &str = "";
+
+        #[server(endpoint = PLAIN_ENDPOINT)]
+        pub async fn plain_action() -> Result<(), ServerFnError> {
+            Ok(())
+        }
+        assert_eq!(<PlainAction as ServerFn>::PATH, "/api/plain_endpoint");
+
+        #[server(endpoint = SLASH_ENDPOINT)]
+        pub async fn slash_action() -> Result<(), ServerFnError> {
+            Ok(())
+        }
+        assert_eq!(<SlashAction as ServerFn>::PATH, "/api/slash/endpoint");
+
+        #[server(endpoint = routes::NESTED_ENDPOINT)]
+        pub async fn nested_action() -> Result<(), ServerFnError> {
+            Ok(())
+        }
+        assert_eq!(<NestedAction as ServerFn>::PATH, "/api/nested/endpoint");
+
+        #[server(endpoint = EMPTY_ENDPOINT)]
+        pub async fn empty_action() -> Result<(), ServerFnError> {
+            Ok(())
+        }
+        assert_eq!(<EmptyAction as ServerFn>::PATH, "/api/");
+
+        #[server(endpoint = concat!("via_", "concat"))]
+        pub async fn concat_action() -> Result<(), ServerFnError> {
+            Ok(())
+        }
+        assert_eq!(<ConcatAction as ServerFn>::PATH, "/api/via_concat");
+    }
 }
