@@ -109,6 +109,7 @@ impl<T: serde::Serialize> SerializableKey for T {
 }
 
 /// A type-erased key.
+#[doc(hidden)]
 #[cfg(erase_components)]
 pub struct ErasedKey {
     list: TypeId,
