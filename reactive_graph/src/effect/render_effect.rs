@@ -14,7 +14,6 @@ use std::sync::Mutex;
 use std::{
     fmt::Debug,
     future::{Future, IntoFuture},
-    mem,
     pin::Pin,
     sync::{Arc, RwLock, Weak},
 };
@@ -152,6 +151,7 @@ where
                 dirty: false,
                 observer,
                 sources: SourceSet::new(),
+                owner: Some(owner.downgrade()),
             }));
             (owner, inner, rx)
         }
@@ -220,10 +220,13 @@ where
             );
 
             any_spawner::Executor::spawn_local({
-                let value = Arc::clone(&value);
+                let value = Arc::downgrade(&value);
 
                 async move {
                     while rx.next().await.is_some() {
+                        let Some(_run) = owner.effect_ready(&subscriber) else {
+                            continue;
+                        };
                         if !owner.paused()
                             && subscriber.with_observer(|| {
                                 subscriber.update_if_necessary()
@@ -231,12 +234,19 @@ where
                         {
                             subscriber.clear_sources(&subscriber);
 
-                            let old_value =
-                                mem::take(&mut *value.write().or_poisoned());
+                            let Some(old_value) =
+                                value.upgrade().map(|value| {
+                                    value.write().or_poisoned().take()
+                                })
+                            else {
+                                break;
+                            };
                             let new_value = owner.with_deferred_cleanup(|| {
                                 subscriber.with_observer(|| fun(old_value))
                             });
-                            *value.write().or_poisoned() = Some(new_value);
+                            if let Some(value) = value.upgrade() {
+                                *value.write().or_poisoned() = Some(new_value);
+                            }
                         }
                     }
                 }
@@ -259,6 +269,7 @@ where
                 dirty: false,
                 observer,
                 sources: SourceSet::new(),
+                owner: None,
             }));
             (owner, inner, rx)
         }
@@ -288,12 +299,16 @@ where
                 })
                 .await;
             *value.write().or_poisoned() = Some(initial);
+            inner.write().or_poisoned().set_owner(&owner);
 
             any_spawner::Executor::spawn_local({
-                let value = Arc::clone(&value);
+                let value = Arc::downgrade(&value);
 
                 async move {
                     while rx.next().await.is_some() {
+                        let Some(_run) = owner.effect_ready(&subscriber) else {
+                            continue;
+                        };
                         if !owner.paused()
                             && subscriber.with_observer(|| {
                                 subscriber.update_if_necessary()
@@ -301,12 +316,19 @@ where
                         {
                             subscriber.clear_sources(&subscriber);
 
-                            let old_value =
-                                mem::take(&mut *value.write().or_poisoned());
+                            let Some(old_value) =
+                                value.upgrade().map(|value| {
+                                    value.write().or_poisoned().take()
+                                })
+                            else {
+                                break;
+                            };
                             let new_value = owner.with_deferred_cleanup(|| {
                                 subscriber.with_observer(|| fun(old_value))
                             });
-                            *value.write().or_poisoned() = Some(new_value);
+                            if let Some(value) = value.upgrade() {
+                                *value.write().or_poisoned() = Some(new_value);
+                            }
                         }
                     }
                 }
@@ -353,6 +375,7 @@ where
                 dirty: false,
                 observer,
                 sources: SourceSet::new(),
+                owner: Some(owner.downgrade()),
             }));
 
             let initial_value = owner
@@ -360,11 +383,14 @@ where
             *value.write().or_poisoned() = Some(initial_value);
 
             crate::spawn({
-                let value = Arc::clone(&value);
+                let value = Arc::downgrade(&value);
                 let subscriber = inner.to_any_subscriber();
 
                 async move {
                     while rx.next().await.is_some() {
+                        let Some(_run) = owner.effect_ready(&subscriber) else {
+                            continue;
+                        };
                         if !owner.paused()
                             && subscriber.with_observer(|| {
                                 subscriber.update_if_necessary()
@@ -372,12 +398,19 @@ where
                         {
                             subscriber.clear_sources(&subscriber);
 
-                            let old_value =
-                                mem::take(&mut *value.write().or_poisoned());
+                            let Some(old_value) =
+                                value.upgrade().map(|value| {
+                                    value.write().or_poisoned().take()
+                                })
+                            else {
+                                break;
+                            };
                             let new_value = owner.with_deferred_cleanup(|| {
                                 subscriber.with_observer(|| fun(old_value))
                             });
-                            *value.write().or_poisoned() = Some(new_value);
+                            if let Some(value) = value.upgrade() {
+                                *value.write().or_poisoned() = Some(new_value);
+                            }
                         }
                     }
                 }

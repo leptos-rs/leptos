@@ -186,6 +186,87 @@ fn test_multiple_class_attributes_overwrite() {
     assert_eq!(html, "<div class=\"second\"></div>");
 }
 
+// The attribute tests below expect the same HTML with and without
+// `--cfg erase_components`. The signals change after the view is built, to check
+// that each closure is read when rendering.
+
+#[cfg(feature = "ssr")]
+#[test]
+fn reactive_attribute_closures_render_current_values() {
+    use leptos::prelude::*;
+
+    let count = RwSignal::new(1);
+    let label = RwSignal::new(String::from("one"));
+    let rendered: View<HtmlElement<_, _, _>> = view! {
+        <div
+            class=move || if count.get() % 2 == 0 { "even" } else { "odd" }
+            class:active={move || count.get() > 1}
+            style:color=move || if count.get() == 2 { "red" } else { "blue" }
+            title=move || label.get()
+            aria-label={move || label.get()}
+            data-count=move || count.get().to_string()
+        ></div>
+    };
+    count.set(2);
+    label.set(String::from("two"));
+
+    assert_eq!(
+        rendered.to_html(),
+        "<div title=\"two\" aria-label=\"two\" data-count=\"2\" class=\"even \
+         active\" style=\"color:red;\"></div>"
+    );
+}
+
+#[cfg(feature = "ssr")]
+#[test]
+fn reactive_class_and_style_tuples_render_current_values() {
+    use leptos::prelude::*;
+
+    let count = RwSignal::new(1);
+    let rendered: View<HtmlElement<_, _, _>> = view! {
+        <div
+            class=("big", move || count.get() == 2)
+            class=(["a", "b"], {move || count.get() > 1})
+            style=("width", move || format!("{}px", count.get()))
+        ></div>
+    };
+    count.set(2);
+
+    assert_eq!(
+        rendered.to_html(),
+        "<div class=\"big a b\" style=\"width:2px;\"></div>"
+    );
+}
+
+#[cfg(feature = "ssr")]
+#[test]
+fn reactive_component_attribute_closures_render_current_values() {
+    use leptos::prelude::*;
+
+    #[component]
+    fn Inner() -> impl IntoView {
+        view! { <p></p> }
+    }
+
+    let count = RwSignal::new(1);
+    let label = RwSignal::new(String::from("one"));
+    let rendered = view! {
+        <Inner
+            attr:title=move || label.get()
+            {..}
+            class=move || if count.get() % 2 == 0 { "even" } else { "odd" }
+            data-count={move || count.get().to_string()}
+        />
+    };
+    count.set(2);
+    label.set(String::from("two"));
+
+    assert_eq!(
+        rendered.to_html(),
+        "<p title=\"two\" data-count=\"2\" class=\"even\"></p>"
+    );
+}
+
 #[cfg(feature = "ssr")]
 #[test]
 fn ssr_with_styles() {
@@ -301,6 +382,36 @@ fn ssr_textarea_escapes_static_content() {
         "<div><textarea>a &lt; b &amp; c</textarea></div>"
     };
     assert_eq!(rendered.to_html(), expected);
+}
+
+#[cfg(feature = "ssr")]
+#[test]
+fn ssr_textarea_has_no_placeholder_for_empty_view() {
+    use leptos::{either::Either, prelude::*};
+
+    let note = None::<&str>;
+    let rendered = view! {
+        <textarea>
+            {move || match note {
+                Some(note) => Either::Left(note),
+                None => Either::Right(()),
+            }}
+        </textarea>
+    };
+    assert_eq!(rendered.to_html(), "<textarea></textarea>");
+}
+
+#[cfg(feature = "ssr")]
+#[test]
+fn resolved_views_render_the_same_html() {
+    use futures::FutureExt;
+    use leptos::{either::Either, prelude::*};
+
+    // the server resolves the children of `<Suspense>`, but the browser hydrates them unresolved
+    let view =
+        || Suspend::new(async { Either::<(), &str>::Left(()) }).into_any();
+    let resolved = view().resolve().now_or_never().unwrap();
+    assert_eq!(resolved.to_html(), view().to_html());
 }
 
 // NOTE: This test was added in 12e1d7c.

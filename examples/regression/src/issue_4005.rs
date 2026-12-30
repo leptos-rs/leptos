@@ -1,8 +1,12 @@
 use leptos::prelude::*;
 #[allow(unused_imports)]
-use leptos_router::{
-    components::Route, path, MatchNestedRoutes, NavigateOptions,
-};
+use leptos_router::components::Route;
+#[allow(unused_imports)]
+use leptos_router::path;
+#[allow(unused_imports)]
+use leptos_router::MatchNestedRoutes;
+#[allow(unused_imports)]
+use leptos_router::NavigateOptions;
 
 #[component]
 pub fn Routes4005() -> impl MatchNestedRoutes + Clone {

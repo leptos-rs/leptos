@@ -235,6 +235,10 @@ function diffRange(oldDocument, oldRoot, newDocument, newRoot, oldEnd, newEnd) {
 		else if (oldNode.nodeType === Node.TEXT_NODE) {
 			oldNode.textContent = newNode.textContent;
 		}
+		// replace an old island if the component has changed
+		else if (oldNode.tagName === "LEPTOS-ISLAND" && oldNode.dataset.component !== newNode.dataset.component) {
+			replaceNode(oldDocWalker, newDocWalker, oldNode, newNode);
+		}
 		// islands should not be diffed on the client, because we do not want to overwrite client-side state 
 		// but their children should be diffed still, because they could contain new server content
 		else if (oldNode.nodeType === Node.ELEMENT_NODE && oldNode.tagName === "LEPTOS-ISLAND") {

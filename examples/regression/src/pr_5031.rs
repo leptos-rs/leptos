@@ -1,9 +1,10 @@
-use leptos::{prelude::*, web_sys::HtmlButtonElement};
-use leptos_router::{
-    components::{Form, Route},
-    hooks::use_navigate,
-    path, MatchNestedRoutes,
-};
+use leptos::prelude::*;
+use leptos::web_sys::HtmlButtonElement;
+use leptos_router::components::Form;
+use leptos_router::components::Route;
+use leptos_router::hooks::use_navigate;
+use leptos_router::path;
+use leptos_router::MatchNestedRoutes;
 
 // https://github.com/leptos-rs/leptos/pull/5031
 

@@ -5,13 +5,13 @@ use crate::{
     diagnostics::Errors,
     view::{attribute_absolute, text_to_tokens, utils::filter_prefixed_attrs},
 };
+use indexmap::IndexMap;
 use proc_macro2::{Ident, TokenStream, TokenTree};
 use quote::{format_ident, quote, quote_spanned};
 use rstml::node::{
     CustomNode, KeyedAttributeValue, Node, NodeAttribute, NodeBlock,
     NodeElement, NodeName,
 };
-use std::collections::HashMap;
 use syn::{
     Expr, ExprPath, ExprRange, Item, RangeLimits, Stmt, spanned::Spanned,
 };
@@ -200,7 +200,7 @@ pub(crate) fn component_to_tokens(
     let events_and_directives =
         events.into_iter().chain(directives).collect::<Vec<_>>(); */
 
-    let mut slots = HashMap::new();
+    let mut slots = IndexMap::new();
     let children = if node.children.is_empty() {
         quote! {}
     } else if let Some(children) = maybe_optimised_component_children(
@@ -262,7 +262,7 @@ pub(crate) fn component_to_tokens(
         }
     };
 
-    let slots = slots.drain().map(|(slot, mut values)| {
+    let slots = slots.into_iter().map(|(slot, mut values)| {
         let span = values
             .last()
             .expect("List of slots must not be empty")

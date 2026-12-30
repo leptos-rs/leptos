@@ -1,7 +1,6 @@
 use crate::{
     html::attribute::{
-        Attribute, NamedAttributeKey,
-        maybe_next_attr_erasure_macros::next_attr_combine,
+        Attribute, maybe_next_attr_erasure_macros::next_attr_combine,
     },
     renderer::{CastFrom, RemoveEventHandler, Rndr},
     view::{Position, ToTemplate},
@@ -127,6 +126,12 @@ where
     E::EventType: 'static,
     E::EventType: From<crate::renderer::types::Event>,
 {
+    // the server never calls the callback, and boxing it generates its code
+    #[cfg(feature = "ssr")]
+    let cb = {
+        _ = cb;
+        std::mem::drop
+    };
     on_erased(event, Box::new(cb))
 }
 
@@ -163,13 +168,20 @@ where
     E::EventType: 'static,
     E::EventType: From<crate::renderer::types::Event>,
 {
+    let cb = move |ev: E::EventType| cb(ev.into());
+    // as in `on`
+    #[cfg(feature = "ssr")]
+    let cb = {
+        _ = cb;
+        std::mem::drop
+    };
     #[cfg(erase_components)]
     {
-        on_erased(event, Box::new(move |ev: E::EventType| cb(ev.into())))
+        on_erased(event, Box::new(cb))
     }
     #[cfg(not(erase_components))]
     {
-        on(event, Box::new(move |ev: E::EventType| cb(ev.into())))
+        on(event, Box::new(cb))
     }
 }
 
@@ -393,10 +405,6 @@ where
 
     async fn resolve(self) -> Self::AsyncOutput {
         self
-    }
-
-    fn keys(&self) -> Vec<NamedAttributeKey> {
-        vec![]
     }
 }
 

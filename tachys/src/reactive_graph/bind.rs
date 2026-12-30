@@ -2,14 +2,13 @@ use crate::{
     dom::{event_target_checked, event_target_value},
     html::{
         attribute::{
-            Attribute, AttributeKey, AttributeValue, NamedAttributeKey,
-            NextAttribute,
+            Attribute, AttributeKey, AttributeValue, NextAttribute,
             maybe_next_attr_erasure_macros::{
                 next_attr_combine, next_attr_output_type,
             },
         },
         event::{change, input, on},
-        property::{IntoProperty, prop},
+        property::{IntoProperty, Property, prop},
     },
     prelude::AddAnyAttr,
     renderer::{RemoveEventHandler, types::Element},
@@ -210,7 +209,7 @@ where
     const MIN_LENGTH: usize = 0;
 
     type State = (
-        <Signal<BoolOrT<T>> as IntoProperty>::State,
+        <Property<&'static str, Signal<BoolOrT<T>>> as Attribute>::State,
         (Element, Option<RemoveEventHandler<Element>>),
     );
     type AsyncOutput = Self;
@@ -277,10 +276,6 @@ where
 
     async fn resolve(self) -> Self::AsyncOutput {
         self
-    }
-
-    fn keys(&self) -> Vec<NamedAttributeKey> {
-        vec![]
     }
 }
 

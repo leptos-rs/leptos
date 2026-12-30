@@ -3,7 +3,7 @@ use super::{
 };
 use crate::{
     html::attribute::{
-        Attribute, AttributeValue, NamedAttributeKey,
+        Attribute, AttributeValue,
         maybe_next_attr_erasure_macros::next_attr_combine,
     },
     view::{Position, ToTemplate, add_attr::AddAnyAttr},
@@ -51,7 +51,7 @@ where
 {
     const MIN_LENGTH: usize = 0;
     type AsyncOutput = CustomAttr<K, V::AsyncOutput>;
-    type State = V::State;
+    type State = (K, V::State);
     type Cloneable = CustomAttr<K, V::Cloneable>;
     type CloneableOwned = CustomAttr<K, V::CloneableOwned>;
 
@@ -73,19 +73,23 @@ where
         self,
         el: &crate::renderer::types::Element,
     ) -> Self::State {
-        if !K::KEY.is_empty() {
+        let state = if !K::KEY.is_empty() {
             self.value.hydrate::<FROM_SERVER>(self.key.as_ref(), el)
         } else {
             self.value.build(el, self.key.as_ref())
-        }
+        };
+        (self.key, state)
     }
 
     fn build(self, el: &crate::renderer::types::Element) -> Self::State {
-        self.value.build(el, self.key.as_ref())
+        let state = self.value.build(el, self.key.as_ref());
+        (self.key, state)
     }
 
     fn rebuild(self, state: &mut Self::State) {
+        let (key, state) = state;
         self.value.rebuild(self.key.as_ref(), state);
+        *key = self.key;
     }
 
     fn into_cloneable(self) -> Self::Cloneable {
@@ -113,10 +117,8 @@ where
         }
     }
 
-    fn keys(&self) -> Vec<NamedAttributeKey> {
-        vec![NamedAttributeKey::Attribute(
-            self.key.as_ref().to_string().into(),
-        )]
+    fn can_rebuild(&self, (key, _): &Self::State) -> bool {
+        self.key.as_ref() == key.as_ref()
     }
 }
 

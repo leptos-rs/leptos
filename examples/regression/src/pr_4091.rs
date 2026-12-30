@@ -1,9 +1,10 @@
-use leptos::{context::Provider, prelude::*};
-use leptos_router::{
-    components::{ParentRoute, Route, A},
-    nested_router::Outlet,
-    path,
-};
+use leptos::context::Provider;
+use leptos::prelude::*;
+use leptos_router::components::ParentRoute;
+use leptos_router::components::Route;
+use leptos_router::components::A;
+use leptos_router::nested_router::Outlet;
+use leptos_router::path;
 
 // FIXME This should be a set rather than a naive vec for push and pop, as
 // it may be possible for unexpected token be popped/pushed on multi-level

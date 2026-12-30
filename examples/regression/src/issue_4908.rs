@@ -1,8 +1,10 @@
 use leptos::prelude::*;
-use leptos_router::{
-    components::{Outlet, ParentRoute, Route},
-    path, MatchNestedRoutes, SsrMode,
-};
+use leptos_router::components::Outlet;
+use leptos_router::components::ParentRoute;
+use leptos_router::components::Route;
+use leptos_router::path;
+use leptos_router::MatchNestedRoutes;
+use leptos_router::SsrMode;
 #[cfg(feature = "ssr")]
 use std::time::Duration;
 

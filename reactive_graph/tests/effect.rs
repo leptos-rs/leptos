@@ -309,3 +309,107 @@ async fn async_render_effect_cleans_up_its_first_value_on_rerun() {
         })
         .await
 }
+
+#[cfg(feature = "effects")]
+#[tokio::test]
+async fn effect_reruns_when_reading_derived_memo_before_its_source() {
+    use imports::*;
+    use reactive_graph::computed::Memo;
+
+    _ = Executor::init_tokio();
+    let owner = Owner::new();
+    owner.set();
+    task::LocalSet::new()
+        .run_until(async {
+            let count = RwSignal::new(1);
+            let source = Memo::new(move |_| count.get());
+            let positive = Memo::new(move |_| source.get() > 0);
+
+            let seen = Arc::new(RwLock::new(0));
+            mem::forget(RenderEffect::new({
+                let seen = seen.clone();
+                move |_| {
+                    positive.get();
+                    *seen.write().unwrap() = source.get();
+                }
+            }));
+
+            Executor::tick().await;
+            assert_eq!(*seen.read().unwrap(), 1);
+
+            count.set(2);
+            Executor::tick().await;
+            assert_eq!(*seen.read().unwrap(), 2);
+
+            count.set(3);
+            Executor::tick().await;
+            assert_eq!(*seen.read().unwrap(), 3);
+        })
+        .await;
+}
+
+// https://github.com/leptos-rs/leptos/issues/5095
+#[cfg(feature = "effects")]
+#[tokio::test]
+async fn dropping_render_effect_cancels_nested_effects_that_are_already_queued()
+{
+    use imports::*;
+
+    _ = Executor::init_tokio();
+    let owner = Owner::new();
+    owner.set();
+    task::LocalSet::new()
+        .run_until(async {
+            let logged_in = RwSignal::new(true);
+            let name = RwSignal::new("Alice");
+            let seen = Arc::new(RwLock::new(Vec::new()));
+
+            mem::forget(RenderEffect::new({
+                let seen = seen.clone();
+                move |_| {
+                    logged_in.get().then(|| {
+                        let greeting = RwSignal::new("Hello");
+                        let local = RenderEffect::new({
+                            let seen = seen.clone();
+                            move |_| {
+                                let seen = seen.clone();
+                                RenderEffect::new(move |_| {
+                                    let value =
+                                        (greeting.try_get(), name.get());
+                                    seen.write().unwrap().push(value);
+                                })
+                            }
+                        });
+                        let isomorphic = RenderEffect::new_isomorphic({
+                            let seen = seen.clone();
+                            move |_| {
+                                let seen = seen.clone();
+                                RenderEffect::new_isomorphic(move |_| {
+                                    let value =
+                                        (greeting.try_get(), name.get());
+                                    seen.write().unwrap().push(value);
+                                })
+                            }
+                        });
+                        (local, isomorphic)
+                    })
+                }
+            }));
+
+            Executor::tick().await;
+            assert_eq!(
+                mem::take(&mut *seen.write().unwrap()),
+                vec![(Some("Hello"), "Alice"); 2]
+            );
+
+            // the outer effect runs first, and disposes of `greeting`
+            logged_in.set(false);
+            name.set("nobody");
+
+            for _ in 0..5 {
+                Executor::tick().await;
+            }
+            assert_eq!(*seen.read().unwrap(), vec![]);
+        })
+        .await;
+}

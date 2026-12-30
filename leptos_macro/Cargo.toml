@@ -17,6 +17,7 @@ attribute-derive = { features = [
   "syn-full",
 ], workspace = true, default-features = true }
 html-escape = { workspace = true, default-features = true }
+indexmap = { workspace = true, default-features = true }
 itertools = { workspace = true, default-features = true }
 prettyplease = { workspace = true, default-features = true }
 proc-macro2 = { workspace = true, default-features = true }

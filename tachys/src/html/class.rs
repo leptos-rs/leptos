@@ -1,5 +1,5 @@
 use super::attribute::{
-    Attribute, NamedAttributeKey, NextAttribute,
+    Attribute, NextAttribute,
     maybe_next_attr_erasure_macros::next_attr_output_type,
 };
 use crate::{
@@ -100,10 +100,6 @@ where
         Class {
             class: self.class.resolve().await,
         }
-    }
-
-    fn keys(&self) -> Vec<NamedAttributeKey> {
-        vec![NamedAttributeKey::Attribute("class".into())]
     }
 }
 

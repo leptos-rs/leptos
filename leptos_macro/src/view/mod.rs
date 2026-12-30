@@ -13,6 +13,7 @@ use convert_case::{
     Case::{Snake, UpperCamel},
     Casing,
 };
+use indexmap::IndexMap;
 use leptos_hot_reload::parsing::{is_component_node, value_to_string};
 use proc_macro2::{Ident, Span, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote, quote_spanned};
@@ -22,11 +23,12 @@ use rstml::node::{
 };
 use std::{
     cmp::Ordering,
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashSet, VecDeque},
 };
 use syn::{
     Expr::{self, Tuple},
-    ExprArray, ExprLit, ExprPath, ExprRange, Lit, LitStr, RangeLimits, Stmt,
+    ExprArray, ExprBlock, ExprLit, ExprPath, ExprRange, Lit, LitStr,
+    RangeLimits, Stmt,
     punctuated::Pair::{End, Punctuated},
     spanned::Spanned,
 };
@@ -591,7 +593,7 @@ fn inert_svg_element_to_tokens(
 fn element_children_to_tokens(
     nodes: &mut [Node<impl CustomNode>],
     parent_type: TagType,
-    parent_slots: Option<&mut HashMap<String, Vec<TokenStream>>>,
+    parent_slots: Option<&mut IndexMap<String, Vec<TokenStream>>>,
     global_class: Option<&TokenTree>,
     view_marker: Option<&str>,
     disable_inert_html: bool,
@@ -652,7 +654,7 @@ fn element_children_to_tokens(
 fn fragment_to_tokens(
     nodes: &mut [Node<impl CustomNode>],
     parent_type: TagType,
-    parent_slots: Option<&mut HashMap<String, Vec<TokenStream>>>,
+    parent_slots: Option<&mut IndexMap<String, Vec<TokenStream>>>,
     global_class: Option<&TokenTree>,
     view_marker: Option<&str>,
     disable_inert_html: bool,
@@ -702,7 +704,7 @@ fn fragment_to_tokens(
 fn children_to_tokens(
     nodes: &mut [Node<impl CustomNode>],
     parent_type: TagType,
-    parent_slots: Option<&mut HashMap<String, Vec<TokenStream>>>,
+    parent_slots: Option<&mut IndexMap<String, Vec<TokenStream>>>,
     global_class: Option<&TokenTree>,
     view_marker: Option<&str>,
     top_level: bool,
@@ -724,7 +726,7 @@ fn children_to_tokens(
             None => Ok(vec![]),
         }
     } else {
-        let mut slots = HashMap::new();
+        let mut slots = IndexMap::new();
         let nodes = nodes
             .iter_mut()
             .filter_map(|node| {
@@ -742,7 +744,7 @@ fn children_to_tokens(
             })
             .collect::<syn::Result<Vec<_>>>()?;
         if let Some(parent_slots) = parent_slots {
-            for (slot, mut values) in slots.drain() {
+            for (slot, mut values) in slots {
                 parent_slots
                     .entry(slot)
                     .and_modify(|entry| entry.append(&mut values))
@@ -757,7 +759,7 @@ fn children_to_tokens(
 fn node_to_tokens(
     node: &mut Node<impl CustomNode>,
     parent_type: TagType,
-    parent_slots: Option<&mut HashMap<String, Vec<TokenStream>>>,
+    parent_slots: Option<&mut IndexMap<String, Vec<TokenStream>>>,
     global_class: Option<&TokenTree>,
     view_marker: Option<&str>,
     top_level: bool,
@@ -871,7 +873,7 @@ fn text_to_tokens(text: &LitStr) -> TokenStream {
 pub(crate) fn element_to_tokens(
     node: &mut NodeElement<impl CustomNode>,
     mut parent_type: TagType,
-    parent_slots: Option<&mut HashMap<String, Vec<TokenStream>>>,
+    parent_slots: Option<&mut IndexMap<String, Vec<TokenStream>>>,
     global_class: Option<&TokenTree>,
     view_marker: Option<&str>,
     disable_inert_html: bool,
@@ -1406,7 +1408,10 @@ pub(crate) fn attribute_absolute(
         }
         _ => after_spread.then(|| {
             let key = attribute_name(&node.key);
-            let value = &node.value();
+            let value = node.value().map(|value| {
+                shared_reactive_closure(value)
+                    .unwrap_or_else(|| quote! { #value })
+            });
             let name = &node.key.to_string();
             if name == "class" || name == "style" {
                 quote! {
@@ -1552,6 +1557,8 @@ fn class_to_tokens(
         let name = &tuple.elems[0];
         let value = &tuple.elems[1];
         if let Expr::Array(ExprArray { elems, .. }) = name {
+            let value = shared_reactive_closure(value)
+                .unwrap_or_else(|| quote! { #value });
             return elems
                 .iter()
                 .map(|elem| match elem {
@@ -1567,7 +1574,8 @@ fn class_to_tokens(
     }
 
     // default case
-    let value = attribute_value(node, false);
+    let value = shared_reactive_tuple(node)
+        .unwrap_or_else(|| attribute_value(node, false));
     if let Some(class_name) = class_name {
         Ok(quote! {
             .#class((#class_name, #value))
@@ -1584,7 +1592,8 @@ fn style_to_tokens(
     style: TokenStream,
     style_name: Option<&str>,
 ) -> TokenStream {
-    let value = attribute_value(node, false);
+    let value = shared_reactive_tuple(node)
+        .unwrap_or_else(|| attribute_value(node, false));
     if let Some(style_name) = style_name {
         quote! {
             .#style((#style_name, #value))
@@ -1816,35 +1825,14 @@ fn attribute_value(
                     };
                 }
 
-                // When `--cfg erase_components` is active and the attribute value
-                // is a syntactic zero-argument closure (`move || …` / `|| …`),
-                // wrap it in `__as_shared_reactive_fn` so downstream
-                // `IntoAttributeValue` / `IntoClass` / `IntoStyle` / `IntoProperty`
-                // impls monomorphize per output type instead of per closure type.
-                // Event handlers (`move |ev| …`) have one input so they are skipped.
-                let wrap_closure = cfg!(
-                    feature = "__internal_erase_components"
-                ) && matches!(expr, Expr::Closure(c) if c.inputs.is_empty());
+                let value = shared_reactive_closure(expr)
+                    .unwrap_or_else(|| quote! { #expr });
 
                 if matches!(expr, Expr::Lit(_)) || !is_attribute_proper {
-                    if wrap_closure {
-                        quote! {
-                            ::leptos::__as_shared_reactive_fn(#expr)
-                        }
-                    } else {
-                        quote! {
-                            #expr
-                        }
-                    }
-                } else if wrap_closure {
-                    quote! {
-                        ::leptos::prelude::IntoAttributeValue::into_attribute_value(
-                            ::leptos::__as_shared_reactive_fn(#expr)
-                        )
-                    }
+                    value
                 } else {
                     quote! {
-                        ::leptos::prelude::IntoAttributeValue::into_attribute_value(#expr)
+                        ::leptos::prelude::IntoAttributeValue::into_attribute_value(#value)
                     }
                 }
             }
@@ -1862,6 +1850,55 @@ fn attribute_value(
             }
         },
     }
+}
+
+// With `--cfg erase_components`, wraps a zero-argument closure (`move || …`,
+// bare or alone in braces) in `__as_shared_reactive_fn`. Event handlers take an
+// argument and are left alone.
+fn shared_reactive_closure(expr: &Expr) -> Option<TokenStream> {
+    if !cfg!(feature = "__internal_erase_components") {
+        return None;
+    }
+    let is_reactive_closure =
+        |expr: &Expr| matches!(expr, Expr::Closure(c) if c.inputs.is_empty());
+    let wrap = match expr {
+        Expr::Block(ExprBlock {
+            attrs,
+            label: None,
+            block,
+        }) if attrs.is_empty() => matches!(
+            block.stmts.as_slice(),
+            [Stmt::Expr(inner, None)] if is_reactive_closure(inner)
+        ),
+        expr => is_reactive_closure(expr),
+    };
+    // The binding keeps `clippy::redundant_closure` quiet on `move || f()`: the
+    // lint only looks at closures that are written as a call argument.
+    wrap.then(|| {
+        quote! {
+            {
+                let __reactive_fn = #expr;
+                ::leptos::__as_shared_reactive_fn(__reactive_fn)
+            }
+        }
+    })
+}
+
+// `class=("name", move || …)` and `style=("name", move || …)`, with the
+// closure wrapped by `shared_reactive_closure`.
+fn shared_reactive_tuple(node: &KeyedAttribute) -> Option<TokenStream> {
+    let Some(Tuple(tuple)) = node.value() else {
+        return None;
+    };
+    if tuple.elems.len() != 2 {
+        return None;
+    }
+    let name = &tuple.elems[0];
+    if matches!(name, Expr::Array(_)) {
+        return None;
+    }
+    let value = shared_reactive_closure(&tuple.elems[1])?;
+    Some(quote! { (#name, #value) })
 }
 
 // Keep list alphabetized for binary search
@@ -2172,6 +2209,48 @@ mod inert_element_tests {
         assert!(!is_inert(quote! { <input bind:value="x" /> }));
         assert!(!is_inert(quote! { <div style:color="red" /> }));
         assert!(!is_inert(quote! { <div prop:foo="bar" /> }));
+    }
+}
+
+#[cfg(test)]
+mod slot_order_tests {
+    use super::render_view;
+    use quote::quote;
+
+    const SLOTS: [&str; 6] =
+        ["header", "sidebar", "content", "banner", "aside", "footer"];
+
+    fn slot_order(tokens: proc_macro2::TokenStream) -> Vec<&'static str> {
+        let config = rstml::ParserConfig::default();
+        let parser = rstml::Parser::new(config);
+        let (mut nodes, _) = parser.parse_recoverable(tokens).split_vec();
+        let output = render_view(&mut nodes, None, None, false)
+            .unwrap()
+            .unwrap()
+            .to_string();
+        let mut order = SLOTS.to_vec();
+        order.sort_by_key(|slot| output.find(&format!(". {slot} (")).unwrap());
+        order
+    }
+
+    #[test]
+    fn slots_are_passed_in_source_order() {
+        let slots = quote! {
+            <Header slot />
+            <Sidebar slot />
+            <>
+                <Content slot />
+                <Banner slot />
+            </>
+            <Header slot />
+            <Aside slot />
+            <Footer slot />
+        };
+        assert_eq!(slot_order(quote! { <Page>#slots</Page> }), SLOTS);
+        assert_eq!(
+            slot_order(quote! { <App><Page slot>#slots</Page></App> }),
+            SLOTS
+        );
     }
 }
 

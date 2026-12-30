@@ -101,10 +101,12 @@ fn effect_base() -> (Receiver, Owner, Arc<RwLock<EffectInner>>) {
     observer.notify();
 
     let owner = Owner::new();
+    owner.set_effect_pending();
     let inner = Arc::new(RwLock::new(EffectInner {
         dirty: true,
         observer,
         sources: SourceSet::new(),
+        owner: Some(owner.downgrade()),
     }));
 
     (rx, owner, inner)
@@ -169,7 +171,7 @@ impl Effect<LocalStorage> {
     where
         T: 'static,
     {
-        let inner = cfg!(feature = "effects").then(|| {
+        let inner = if cfg!(feature = "effects") {
             let (mut rx, owner, inner) = effect_base();
             let value = Arc::new(RwLock::new(None::<T>));
             let mut first_run = true;
@@ -180,6 +182,9 @@ impl Effect<LocalStorage> {
 
                 async move {
                     while rx.next().await.is_some() {
+                        let Some(_run) = owner.effect_ready(&subscriber) else {
+                            continue;
+                        };
                         if !owner.paused()
                             && (subscriber.with_observer(|| {
                                 subscriber.update_if_necessary()
@@ -201,8 +206,10 @@ impl Effect<LocalStorage> {
                 }
             });
 
-            ArenaItem::new_with_storage(Some(inner))
-        });
+            Some(ArenaItem::new_with_storage(Some(inner)))
+        } else {
+            None
+        };
 
         Self { inner }
     }
@@ -319,7 +326,7 @@ impl Effect<LocalStorage> {
         D: 'static,
         T: 'static,
     {
-        let inner = cfg!(feature = "effects").then(|| {
+        let inner = if cfg!(feature = "effects") {
             let (mut rx, owner, inner) = effect_base();
             let mut first_run = true;
             let dep_value = Arc::new(RwLock::new(None::<D>));
@@ -332,6 +339,9 @@ impl Effect<LocalStorage> {
 
                 async move {
                     while rx.next().await.is_some() {
+                        let Some(_run) = owner.effect_ready(&subscriber) else {
+                            continue;
+                        };
                         if !owner.paused()
                             && (subscriber.with_observer(|| {
                                 subscriber.update_if_necessary()
@@ -370,8 +380,10 @@ impl Effect<LocalStorage> {
                 }
             });
 
-            ArenaItem::new_with_storage(Some(inner))
-        });
+            Some(ArenaItem::new_with_storage(Some(inner)))
+        } else {
+            None
+        };
 
         Self { inner }
     }
@@ -416,6 +428,9 @@ impl Effect<SyncStorage> {
 
             async move {
                 while rx.next().await.is_some() {
+                    let Some(_run) = owner.effect_ready(&subscriber) else {
+                        continue;
+                    };
                     if !owner.paused()
                         && (subscriber
                             .with_observer(|| subscriber.update_if_necessary())
@@ -462,7 +477,7 @@ impl Effect<SyncStorage> {
         let dep_value = Arc::new(RwLock::new(None::<D>));
         let watch_value = Arc::new(RwLock::new(None::<T>));
 
-        let inner = cfg!(feature = "effects").then(|| {
+        let inner = if cfg!(feature = "effects") {
             crate::spawn({
                 let dep_value = Arc::clone(&dep_value);
                 let watch_value = Arc::clone(&watch_value);
@@ -470,6 +485,9 @@ impl Effect<SyncStorage> {
 
                 async move {
                     while rx.next().await.is_some() {
+                        let Some(_run) = owner.effect_ready(&subscriber) else {
+                            continue;
+                        };
                         if !owner.paused()
                             && (subscriber.with_observer(|| {
                                 subscriber.update_if_necessary()
@@ -508,8 +526,10 @@ impl Effect<SyncStorage> {
                 }
             });
 
-            ArenaItem::new_with_storage(Some(inner))
-        });
+            Some(ArenaItem::new_with_storage(Some(inner)))
+        } else {
+            None
+        };
 
         Self { inner }
     }
