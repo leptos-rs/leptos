@@ -100,6 +100,42 @@ fn ssr_test_with_snake_case_components() {
 
 #[cfg(feature = "ssr")]
 #[test]
+fn components_can_return_early() {
+    use leptos::prelude::*;
+
+    #[component]
+    fn EarlyReturn(name: Option<&'static str>) -> impl IntoView {
+        let Some(name) = name else {
+            return "nobody".into_any();
+        };
+        view! { <b>{name}</b> }.into_any()
+    }
+
+    #[component]
+    fn QuestionMark(name: Option<&'static str>) -> impl IntoView {
+        let name = name?;
+        Some(view! { <b>{name}</b> })
+    }
+
+    let render = |name| {
+        [
+            view! { <EarlyReturn name/> }.to_html(),
+            view! { <QuestionMark name/> }.to_html(),
+        ]
+    };
+
+    let [early_return, question_mark] = render(Some("Alice"));
+    assert!(early_return.contains("<b>Alice"), "{early_return}");
+    assert!(question_mark.contains("<b>Alice"), "{question_mark}");
+
+    let [early_return, question_mark] = render(None);
+    assert!(early_return.contains("nobody"), "{early_return}");
+    assert!(!early_return.contains("<b>"), "{early_return}");
+    assert!(!question_mark.contains("<b>"), "{question_mark}");
+}
+
+#[cfg(feature = "ssr")]
+#[test]
 fn test_classes() {
     use leptos::prelude::*;
 

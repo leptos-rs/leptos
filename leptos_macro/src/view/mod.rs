@@ -622,9 +622,7 @@ fn element_children_to_tokens(
     } else if cfg!(feature = "__internal_erase_components") {
         Some(quote! {
             .child(
-                ::leptos::tachys::view::iterators::StaticVec::from(vec![#(
-                    ::leptos::prelude::IntoMaybeErased::into_maybe_erased(#children)
-                ),*])
+                ::leptos::__static_vec([#(::leptos::__erase_view(#children)),*])
             )
         })
     } else if children.len() > 16 {
@@ -676,7 +674,7 @@ fn fragment_to_tokens(
         children.into_iter().next()
     } else if cfg!(feature = "__internal_erase_components") {
         Some(quote! {
-            ::leptos::tachys::view::iterators::StaticVec::from(vec![#(
+            ::leptos::__static_vec([#(
                 ::leptos::prelude::IntoMaybeErased::into_maybe_erased(#children)
             ),*])
         })
