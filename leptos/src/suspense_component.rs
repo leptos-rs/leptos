@@ -25,7 +25,7 @@ use tachys::{
     either::Either,
     html::attribute::{any_attribute::AnyAttribute, Attribute},
     hydration::Cursor,
-    reactive_graph::{OwnedView, OwnedViewState},
+    reactive_graph::{OwnedView, OwnedViewState, RenderEffectState},
     ssr::StreamBuilder,
     view::{
         add_attr::AddAnyAttr,
@@ -34,6 +34,9 @@ use tachys::{
     },
 };
 use throw_error::ErrorHookFuture;
+
+#[cfg(all(test, any(feature = "csr", feature = "hydrate")))]
+mod tests;
 
 /// If any [`Resource`](crate::prelude::Resource) is read in the `children` of this
 /// component, it will show the `fallback` while they are loading. Once all are resolved,
@@ -173,7 +176,7 @@ where
     Fal: Render + Send + 'static,
     Chil: Render + Send + 'static,
 {
-    type State = RenderEffect<
+    type State = RenderEffectState<
         OwnedViewState<EitherKeepAliveState<Chil::State, Fal::State>>,
     >;
 
@@ -222,6 +225,7 @@ where
 
             state
         })
+        .into()
     }
 
     fn rebuild(self, state: &mut Self::State) {
@@ -603,6 +607,7 @@ where
                 this.hydrate::<FROM_SERVER>(&cursor, &position)
             }
         })
+        .into()
     }
 
     fn into_owned(self) -> Self::Owned {
