@@ -260,3 +260,33 @@ fn test_batch() {
 
     assert_eq!(values.get_value(), vec![(0, 0), (1, 0), (1, 1), (3, 3)]);
 }
+
+#[cfg(feature = "effects")]
+#[test]
+fn immediate_effect_reruns_when_reading_derived_memo_before_its_source() {
+    use imports::*;
+    use reactive_graph::computed::Memo;
+
+    let owner = Owner::new();
+    owner.set();
+
+    let count = RwSignal::new(1);
+    let source = Memo::new(move |_| count.get());
+    let positive = Memo::new(move |_| source.get() > 0);
+
+    let seen = Arc::new(RwLock::new(0));
+    let _guard = ImmediateEffect::new({
+        let seen = seen.clone();
+        move || {
+            positive.get();
+            *seen.write().unwrap() = source.get();
+        }
+    });
+    assert_eq!(*seen.read().unwrap(), 1);
+
+    count.set(2);
+    assert_eq!(*seen.read().unwrap(), 2);
+
+    count.set(3);
+    assert_eq!(*seen.read().unwrap(), 3);
+}
