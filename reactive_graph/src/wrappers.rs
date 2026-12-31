@@ -19,9 +19,15 @@ pub mod read {
         },
         unwrap_signal,
     };
+    #[cfg(feature = "oco")]
+    use oco_ref::Oco;
     use send_wrapper::SendWrapper;
     use std::{
-        borrow::Borrow, fmt::Display, ops::Deref, panic::Location, sync::Arc,
+        borrow::{Borrow, Cow},
+        fmt::Display,
+        ops::Deref,
+        panic::Location,
+        sync::Arc,
     };
 
     /// Possibilities for the inner type of a [`Signal`].
@@ -329,6 +335,39 @@ pub mod read {
             Self {
                 inner: SignalTypes::Stored(ArcStoredValue::new(
                     value.to_string(),
+                )),
+                #[cfg(any(debug_assertions, leptos_debuginfo))]
+                defined_at: std::panic::Location::caller(),
+            }
+        }
+    }
+
+    impl<S> From<Cow<'_, str>> for ArcSignal<String, S>
+    where
+        S: Storage<String>,
+    {
+        #[track_caller]
+        fn from(value: Cow<'_, str>) -> Self {
+            Self {
+                inner: SignalTypes::Stored(ArcStoredValue::new(
+                    value.into_owned(),
+                )),
+                #[cfg(any(debug_assertions, leptos_debuginfo))]
+                defined_at: std::panic::Location::caller(),
+            }
+        }
+    }
+
+    #[cfg(feature = "oco")]
+    impl<S> From<Oco<'_, str>> for ArcSignal<String, S>
+    where
+        S: Storage<String>,
+    {
+        #[track_caller]
+        fn from(value: Oco<'_, str>) -> Self {
+            Self {
+                inner: SignalTypes::Stored(ArcStoredValue::new(
+                    value.into_owned(),
                 )),
                 #[cfg(any(debug_assertions, leptos_debuginfo))]
                 defined_at: std::panic::Location::caller(),
@@ -1037,6 +1076,36 @@ pub mod read {
         #[track_caller]
         fn from(value: &str) -> Self {
             Signal::stored_local(value.to_string())
+        }
+    }
+
+    impl From<Cow<'_, str>> for Signal<String> {
+        #[track_caller]
+        fn from(value: Cow<'_, str>) -> Self {
+            Signal::stored(value.into_owned())
+        }
+    }
+
+    impl From<Cow<'_, str>> for Signal<String, LocalStorage> {
+        #[track_caller]
+        fn from(value: Cow<'_, str>) -> Self {
+            Signal::stored_local(value.into_owned())
+        }
+    }
+
+    #[cfg(feature = "oco")]
+    impl From<Oco<'_, str>> for Signal<String> {
+        #[track_caller]
+        fn from(value: Oco<'_, str>) -> Self {
+            Signal::stored(value.into_owned())
+        }
+    }
+
+    #[cfg(feature = "oco")]
+    impl From<Oco<'_, str>> for Signal<String, LocalStorage> {
+        #[track_caller]
+        fn from(value: Oco<'_, str>) -> Self {
+            Signal::stored_local(value.into_owned())
         }
     }
 

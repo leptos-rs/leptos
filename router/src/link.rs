@@ -1,59 +1,6 @@
 use crate::{components::RouterContext, hooks::use_resolved_path};
 use leptos::{children::Children, oco::Oco, prelude::*};
 use reactive_graph::{computed::ArcMemo, owner::use_context};
-use std::{borrow::Cow, rc::Rc};
-
-/// Describes a value that is either a static or a reactive URL, i.e.,
-/// a [`String`], a [`&str`], or a reactive `Fn() -> String`.
-pub trait ToHref {
-    /// Converts the (static or reactive) URL into a function that can be called to
-    /// return the URL.
-    fn to_href(&self) -> Box<dyn Fn() -> String + '_>;
-}
-
-impl ToHref for &str {
-    fn to_href(&self) -> Box<dyn Fn() -> String> {
-        let s = self.to_string();
-        Box::new(move || s.clone())
-    }
-}
-
-impl ToHref for String {
-    fn to_href(&self) -> Box<dyn Fn() -> String> {
-        let s = self.clone();
-        Box::new(move || s.clone())
-    }
-}
-
-impl ToHref for Cow<'_, str> {
-    fn to_href(&self) -> Box<dyn Fn() -> String + '_> {
-        let s = self.to_string();
-        Box::new(move || s.clone())
-    }
-}
-
-impl ToHref for Oco<'_, str> {
-    fn to_href(&self) -> Box<dyn Fn() -> String + '_> {
-        let s = self.to_string();
-        Box::new(move || s.clone())
-    }
-}
-
-impl ToHref for Rc<str> {
-    fn to_href(&self) -> Box<dyn Fn() -> String + '_> {
-        let s = self.to_string();
-        Box::new(move || s.clone())
-    }
-}
-
-impl<F> ToHref for F
-where
-    F: Fn() -> String + 'static,
-{
-    fn to_href(&self) -> Box<dyn Fn() -> String + '_> {
-        Box::new(self)
-    }
-}
 
 /// An HTML [`a`](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/a)
 /// progressively enhanced to use client-side routing.
@@ -96,10 +43,11 @@ where
 /// `prop:` syntax, and will be added directly to the DOM. They can work with either `<a>` elements
 /// or the `<A/>` component.
 #[component]
-pub fn A<H>(
+pub fn A(
     /// Used to calculate the link's `href` attribute. Will be resolved relative
     /// to the current route.
-    href: H,
+    #[prop(into)]
+    href: Signal<String>,
     /// Where to display the linked URL, as the name for a browsing context (a tab, window, or `<iframe>`).
     #[prop(optional, into)]
     target: Option<Oco<'static, str>>,
@@ -116,10 +64,7 @@ pub fn A<H>(
     scroll: bool,
     /// The nodes or elements to be shown inside the link.
     children: Children,
-) -> impl IntoView + 'static
-where
-    H: ToHref + Send + Sync + 'static,
-{
+) -> impl IntoView + 'static {
     fn inner(
         href: ArcMemo<String>,
         target: Option<Oco<'static, str>>,
@@ -158,7 +103,7 @@ where
         }
     }
 
-    let href = use_resolved_path(move || href.to_href()());
+    let href = use_resolved_path(move || href.get());
     inner(href, target, exact, children, strict_trailing_slash, scroll)
 }
 
