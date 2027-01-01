@@ -2006,7 +2006,7 @@ checksum = "d4345964bb142484797b161f473a503a434de77149dd8c7427788c6e13379388"
 
 [[package]]
 name = "leptos"
-version = "0.8.23"
+version = "0.8.24"
 dependencies = [
  "any_spawner",
  "base64 0.22.1",
@@ -2160,7 +2160,7 @@ dependencies = [
 
 [[package]]
 name = "leptos_integration_utils"
-version = "0.8.9"
+version = "0.8.10"
 dependencies = [
  "futures",
  "hydration_context",
@@ -2954,7 +2954,7 @@ dependencies = [
 
 [[package]]
 name = "reactive_graph"
-version = "0.2.16"
+version = "0.2.17"
 dependencies = [
  "any_spawner",
  "async-lock",
