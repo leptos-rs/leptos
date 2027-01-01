@@ -2,7 +2,7 @@
 pub mod tests {
     use leptos::{
         server,
-        server_fn::{Http, ServerFn, ServerFnError, codec},
+        server_fn::{Http, ServerFn, ServerFnError, codec, xxhash_rust},
     };
     use std::any::TypeId;
 
@@ -20,6 +20,28 @@ pub mod tests {
         assert_eq!(
             TypeId::of::<<MyServerAction as ServerFn>::Protocol>(),
             TypeId::of::<Http<codec::PostUrl, codec::Json>>()
+        );
+    }
+
+    #[test]
+    fn server_default_url() {
+        #[server]
+        pub async fn my_server_action() -> Result<(), ServerFnError> {
+            Ok(())
+        }
+        let location = concat!(
+            env!("CARGO_PKG_NAME"),
+            "@",
+            env!("CARGO_PKG_VERSION"),
+            ":",
+            module_path!()
+        );
+        assert_eq!(
+            <MyServerAction as ServerFn>::PATH,
+            format!(
+                "/api/my_server_action{}",
+                xxhash_rust::const_xxh64::xxh64(location.as_bytes(), 0)
+            )
         );
     }
 
