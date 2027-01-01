@@ -1,6 +1,6 @@
 use crate::{
     NavigateOptions,
-    components::{RouterContext, ToHref},
+    components::RouterContext,
     hooks::{has_router, use_navigate, use_resolved_path},
     location::{BrowserUrl, LocationProvider},
 };
@@ -17,7 +17,7 @@ type OnError = Arc<dyn Fn(&gloo_net::Error)>;
 /// enhanced to use client-side routing.
 /// Cross-origin actions fall back to the browser's native form submission.
 #[component]
-pub fn Form<A>(
+pub fn Form(
     /// [`method`](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/form#attr-method)
     /// is the HTTP method to submit the form with (`get` or `post`).
     #[prop(optional)]
@@ -25,7 +25,8 @@ pub fn Form<A>(
     /// [`action`](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/form#attr-action)
     /// is the URL that processes the form submission. Takes a [`String`], [`&str`], or a reactive
     /// function that returns a [`String`].
-    action: A,
+    #[prop(into)]
+    action: Signal<String>,
     /// [`enctype`](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/form#attr-enctype)
     /// is the MIME type of the form submission if `method` is `post`.
     #[prop(optional)]
@@ -55,10 +56,7 @@ pub fn Form<A>(
     replace: bool,
     /// Component children; should include the HTML of the form elements.
     children: Children,
-) -> impl IntoView
-where
-    A: ToHref + Send + Sync + 'static,
-{
+) -> impl IntoView {
     async fn post_form_data(
         action: &str,
         form_data: FormData,
@@ -328,9 +326,9 @@ where
 
     let has_router = has_router();
     let action = if has_router {
-        use_resolved_path(move || action.to_href()())
+        use_resolved_path(move || action.get())
     } else {
-        ArcMemo::new(move |_| action.to_href()())
+        ArcMemo::new(move |_| action.get())
     };
     inner(
         has_router,

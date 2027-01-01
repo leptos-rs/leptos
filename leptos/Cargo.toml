@@ -33,7 +33,7 @@ rand = { optional = true, workspace = true, default-features = true }
 # NOTE: While not used directly, `getrandom`'s `wasm_js` feature is needed when `rand` is used on WASM to
 #       avoid a compilation error
 getrandom = { optional = true, workspace = true, default-features = true }
-reactive_graph = { workspace = true, features = ["serde"] }
+reactive_graph = { workspace = true, features = ["serde", "oco"] }
 rustc-hash = { workspace = true, default-features = true }
 tachys = { workspace = true, features = [
   "reactive_graph",
