@@ -170,6 +170,10 @@ where
             }
         })
         .on_upgrade(move |mut session| async move {
+            // A server fn can drop its input stream and still produce output
+            // (e.g. a server-push feed), so a failed send into the input
+            // channel must not end the session.
+            let mut input_open = true;
             loop {
                 futures::select! {
                     incoming = incoming_rx.next() => {
@@ -187,13 +191,13 @@ where
                         };
                         match outgoing {
                             Ok(Message::Binary(bytes)) => {
-                                if outgoing_tx.send(Ok(bytes)).await.is_err() {
-                                    break;
+                                if input_open && outgoing_tx.send(Ok(bytes)).await.is_err() {
+                                    input_open = false;
                                 }
                             }
                             Ok(Message::Text(text)) => {
-                                if outgoing_tx.send(Ok(Bytes::from(text))).await.is_err() {
-                                    break;
+                                if input_open && outgoing_tx.send(Ok(Bytes::from(text))).await.is_err() {
+                                    input_open = false;
                                 }
                             }
                             Ok(Message::Ping(bytes)) => {

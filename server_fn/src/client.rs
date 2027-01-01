@@ -306,13 +306,21 @@ pub mod reqwest {
             let (write, read) = ws_stream.split();
 
             Ok((
-                read.map(|msg| match msg {
-                    Ok(msg) => Ok(msg.into_data()),
-                    Err(e) => Err(OutputStreamError::from_server_fn_error(
-                        ServerFnErrorErr::Request(e.to_string()),
-                    )
-                    .ser()
-                    .body),
+                // Close, ping and pong frames carry no server fn message.
+                read.filter_map(|msg| {
+                    futures::future::ready(match msg {
+                        Ok(msg) if msg.is_binary() || msg.is_text() => {
+                            Some(Ok(msg.into_data()))
+                        }
+                        Ok(_) => None,
+                        Err(e) => {
+                            Some(Err(OutputStreamError::from_server_fn_error(
+                                ServerFnErrorErr::Request(e.to_string()),
+                            )
+                            .ser()
+                            .body))
+                        }
+                    })
                 }),
                 write.with(|msg: Bytes| async move {
                     Ok::<
